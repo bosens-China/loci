@@ -13,6 +13,7 @@ import { SearchPageChangedError } from './document-query.js'
 import { RuntimeLockedError } from './runtime-lock.js'
 import { json, readJson, safeClientError } from './local-http-response.js'
 
+const DOCUMENT_JSON_MAX_BYTES = 16 * 1024 * 1024
 const text = z.string().trim().min(1)
 const strings = z.union([text, z.array(text).min(1)])
 const number = z.number().int()
@@ -153,10 +154,20 @@ export async function handleLocalApi(
       if (!runtime.database.getDocumentSourceId(id)) return ok({ error: '文档不存在' }, 404)
       if (!document[2] && method === 'GET') return ok(runtime.getDocument(id))
       if (!document[2] && method === 'PUT')
-        return ok(runtime.updateDocument(id, updateDocument.parse(await readJson(request))))
+        return ok(
+          runtime.updateDocument(
+            id,
+            updateDocument.parse(await readJson(request, DOCUMENT_JSON_MAX_BYTES))
+          )
+        )
       if (document[2] && method === 'GET') return ok(runtime.listDocumentSections(id))
       if (document[2] && method === 'POST')
-        return ok(runtime.editDocumentSection(id, editSection.parse(await readJson(request))))
+        return ok(
+          runtime.editDocumentSection(
+            id,
+            editSection.parse(await readJson(request, DOCUMENT_JSON_MAX_BYTES))
+          )
+        )
     }
     const library =
       /^\/api\/libraries\/([^/]+)(?:\/(tree|documents|sync|pages|crawl|crawl-status|crawl\/cancel))?$/u.exec(
@@ -169,9 +180,11 @@ export async function handleLocalApi(
         runtime.deleteLibrary(id)
         return ok({ deleted: true })
       }
+      if (!action && method === 'GET') {
+        const item = runtime.getLibrary(id)
+        return item ? ok(item) : ok({ error: '文档库不存在' }, 404)
+      }
       if (!runtime.database.hasSource(id)) return ok({ error: '文档库不存在' }, 404)
-      if (!action && method === 'GET')
-        return ok(runtime.listLibraries(id).find((item) => item.id === id))
       if (!action && method === 'PUT')
         return ok(
           runtime.updateSource(id, {
@@ -192,7 +205,13 @@ export async function handleLocalApi(
       if (action === 'crawl-status' && method === 'GET')
         return ok(runtime.getLibraryCrawlStatus(id))
       if (action === 'documents' && method === 'POST')
-        return ok(runtime.createDocument(id, createDocument.parse(await readJson(request))), 201)
+        return ok(
+          runtime.createDocument(
+            id,
+            createDocument.parse(await readJson(request, DOCUMENT_JSON_MAX_BYTES))
+          ),
+          201
+        )
       if (action === 'documents' && method === 'DELETE')
         return ok(
           runtime.deleteDocuments(

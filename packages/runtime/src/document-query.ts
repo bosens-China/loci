@@ -19,6 +19,9 @@ import { acquireCrawlRuntimeLock } from './runtime-lock.js'
 import type { LociDatabase } from './database.js'
 import { findBestPassage, readMarkdownSection, sliceContent } from './document-content-utils.js'
 
+type KeywordCandidate = { document: DocumentSummary; queries: string[] }
+type HybridCandidate = DocumentSearchHit | { keyword: KeywordCandidate }
+
 export class SearchPageChangedError extends Error {
   constructor() {
     super('搜索结果已更新，请从第一页重新查询')
@@ -89,7 +92,7 @@ export function createDocumentQuery(database: LociDatabase, dataDir: string, own
   }
 
   function matches(input: DocumentSearchInput) {
-    const hits = new Map<string, { document: DocumentSummary; queries: string[] }>()
+    const hits = new Map<string, KeywordCandidate>()
     const retrieval: DocumentSearchResult['retrieval'] = []
     const libraryIds = input.libraryIds && new Set(input.libraryIds)
     if (input.pathPrefix !== undefined) within('/', input.pathPrefix)
@@ -119,13 +122,7 @@ export function createDocumentQuery(database: LociDatabase, dataDir: string, own
     return { hits, retrieval }
   }
 
-  function hit({
-    document,
-    queries
-  }: {
-    document: DocumentSummary
-    queries: string[]
-  }): DocumentSearchHit {
+  function hit({ document, queries }: KeywordCandidate): DocumentSearchHit {
     const record = database.getDocument(document.id)
     if (!record) throw new Error('文档已变化，请重试')
     return {
@@ -176,58 +173,51 @@ export function createDocumentQuery(database: LociDatabase, dataDir: string, own
           content: section.content
         }
       })
-    if (semantic.some((group) => group.length)) {
-      const merged = mergeSections([
-        rows.map((row) => ({
-          ...hit(row),
-          matchesFrom: ['keyword']
-        })),
-        ...semantic
-      ])
-      const page = searchPage(
-        input,
-        offset,
-        limit,
-        merged.map((row) => row.sectionId)
-      )
-      const hitsByDocument = input.tree ? groupSectionsByDocument(merged) : undefined
-      return {
-        hits: withDetails(merged.slice(offset, offset + limit)),
-        total: merged.length,
-        retrieval,
-        ...page,
-        ...(input.tree
-          ? {
-              trees: [...new Set(merged.map((row) => row.sourceId))].map((libraryId) => ({
-                libraryId,
-                nodes: tree(libraryId, hitsByDocument)
-              }))
-            }
-          : {})
-      }
+    const hasSemantic = semantic.some((group) => group.length)
+    const semanticDocIds = new Set(semantic.flat().map((item) => item.id))
+    const resolvedKeywords = new Map<string, DocumentSearchHit>()
+    const resolveKeyword = (row: KeywordCandidate): DocumentSearchHit => {
+      const cached = resolvedKeywords.get(row.document.id)
+      if (cached) return cached
+      const next: DocumentSearchHit = hasSemantic
+        ? { ...hit(row), matchesFrom: ['keyword'] }
+        : hit(row)
+      resolvedKeywords.set(row.document.id, next)
+      return next
     }
-    const page = rows.slice(offset, offset + limit)
-    const result: DocumentSearchResult = {
-      hits: [],
-      total: rows.length,
-      retrieval,
-      ...searchPage(
-        input,
-        offset,
-        limit,
-        rows.map((row) => row.document.id)
-      )
-    }
-    if (input.tree) {
-      const all = new Map(rows.map((row) => [row.document.id, hit(row)]))
-      result.hits = page.map((row) => all.get(row.document.id)!)
-      result.trees = [...new Set(rows.map((row) => row.document.sourceId))].map((libraryId) => ({
+    const materialize = (item: HybridCandidate): DocumentSearchHit =>
+      'keyword' in item ? resolveKeyword(item.keyword) : item
+    // 仅对与向量命中同文档的候选立即定位小节去重，其余 FTS 行按当前分页惰性读取正文。
+    const merged: HybridCandidate[] = hasSemantic
+      ? mergeSections([
+          rows.map((row): HybridCandidate =>
+            semanticDocIds.has(row.document.id) ? resolveKeyword(row) : { keyword: row }
+          ),
+          ...semantic
+        ])
+      : rows.map((keyword) => ({ keyword }))
+    const keyOf = (item: HybridCandidate) =>
+      'keyword' in item
+        ? hasSemantic
+          ? `${item.keyword.document.id}@${item.keyword.document.updatedAt}`
+          : item.keyword.document.id
+        : item.sectionId
+    const page = searchPage(input, offset, limit, merged.map(keyOf))
+    const allHits = input.tree ? merged.map(materialize) : undefined
+    const grouped = allHits ? groupSectionsByDocument(allHits) : undefined
+    const trees =
+      allHits &&
+      [...new Set(allHits.map((r) => r.sourceId))].map((libraryId) => ({
         libraryId,
-        nodes: tree(libraryId, all)
+        nodes: tree(libraryId, grouped)
       }))
-    } else result.hits = page.map(hit)
-    result.hits = withDetails(result.hits)
-    return result
+    return {
+      hits: withDetails(merged.slice(offset, offset + limit).map(materialize)),
+      total: merged.length,
+      retrieval,
+      ...page,
+      ...(trees ? { trees } : {})
+    }
   }
 
   function getLibraryTree(
@@ -337,6 +327,7 @@ export function createDocumentQuery(database: LociDatabase, dataDir: string, own
   }
 
   return {
+    getLibrary: (id: string) => database.readSnapshot(() => database.getLibrarySummary(id)),
     listLibraries: (filters?: LibraryFilters | string) =>
       database.readSnapshot(() => listLibraries(filters)),
     getLibraryTree: (
@@ -350,28 +341,31 @@ export function createDocumentQuery(database: LociDatabase, dataDir: string, own
     deleteDocuments: (libraryId: string, targets: DocumentReadInput['targets']) =>
       mutate(libraryId, () => {
         database.getSourceConfig(libraryId)
-        const documents = resolveTargets(libraryId, targets, true)
-        database.deleteDocumentUrls(
-          libraryId,
-          documents.map((d) => d.url)
-        )
-        return { deleted: documents.length }
+        const urls = resolveTargets(libraryId, targets, true).map((d) => d.url)
+        database.deleteDocumentUrls(libraryId, urls)
+        return { deleted: urls.length }
       }),
     deleteLibrary: (libraryId: string) => mutate(libraryId, () => database.deleteSource(libraryId))
   }
 }
 
 /** 各路保留自己的顺序，轮流取候选，让分页不会被单一路来源占满。 */
-function mergeSections(groups: DocumentSearchHit[][]): DocumentSearchHit[] {
-  const selected = new Map<string, DocumentSearchHit>()
+function mergeSections(groups: DocumentSearchHit[][]): DocumentSearchHit[]
+function mergeSections(groups: HybridCandidate[][]): HybridCandidate[]
+function mergeSections(groups: HybridCandidate[][]): HybridCandidate[] {
+  const selected = new Map<string, HybridCandidate>()
   const length = Math.max(0, ...groups.map((group) => group.length))
   for (let index = 0; index < length; index++) {
     for (const group of groups) {
       const hit = group[index]
       if (!hit) continue
+      if ('keyword' in hit) {
+        selected.set(JSON.stringify(['keyword', hit.keyword.document.id]), hit)
+        continue
+      }
       const key = JSON.stringify([hit.sourceId, hit.id, hit.sectionId])
       const previous = selected.get(key)
-      if (previous) {
+      if (previous && !('keyword' in previous)) {
         previous.matchesFrom = [
           ...new Set([...(previous.matchesFrom ?? []), ...(hit.matchesFrom ?? [])])
         ]

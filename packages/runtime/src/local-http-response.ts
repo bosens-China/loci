@@ -51,9 +51,12 @@ export async function mutationJson(
   }
 }
 
+const INTERNAL_ERROR_PATTERN =
+  /SQLITE|database|\bE(?:NOENT|ACCES|PERM|ISDIR|NOTDIR|NOSPC|MFILE|BUSY)\b|(?<![A-Za-z0-9:/])\/(?:Users|home|root|private|var|tmp|etc|opt|usr|srv|mnt|run)\/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[\w.-]+\\[\w.-]+/iu
+
 export function safeClientError(error: unknown): string {
   const message = error instanceof Error ? error.message : '本地服务请求失败'
-  return /SQLITE|database|ENOENT|EACCES|\/Users\//iu.test(message) ? '请求无法完成' : message
+  return INTERNAL_ERROR_PATTERN.test(message) ? '请求无法完成' : message
 }
 
 function formatMegabytes(bytes: number): number {

@@ -42,11 +42,27 @@ export function createEmbeddingService(
     join(root, `${id}-${runId.replace(/[^a-f0-9-]/giu, '')}.cancel`)
 
   function readOperation(id: EmbeddingModelId): StoredOperation | undefined {
+    let raw: string
     try {
-      return JSON.parse(readFileSync(stateFile(id), 'utf8')) as StoredOperation
+      raw = readFileSync(stateFile(id), 'utf8')
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
       throw error
+    }
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        'phase' in parsed &&
+        typeof parsed.phase === 'string' &&
+        ['downloading', 'indexing', 'failed', 'cancelled'].includes(parsed.phase)
+      ) {
+        return parsed as StoredOperation
+      }
+      return undefined
+    } catch {
+      return undefined
     }
   }
 
@@ -93,7 +109,12 @@ export function createEmbeddingService(
     const session = await open(model)
     while (true) {
       signal.throwIfAborted()
-      const document = database.nextUnindexedDocument(key, after)
+      let document = database.nextUnindexedDocument(key, after)
+      if (!document && after) {
+        // 建索引期间若有更小 UUID 的新文档或正文更新写入，回绕到起点补齐本轮索引。
+        after = ''
+        document = database.nextUnindexedDocument(key, after)
+      }
       if (!document) return
       after = document.id
       const locations: EmbeddingChunk['location'][] = []

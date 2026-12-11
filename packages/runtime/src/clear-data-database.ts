@@ -4,7 +4,6 @@ import { and, count, eq, isNotNull, lt, ne, or } from 'drizzle-orm'
 import type { LociDrizzleDatabase } from './drizzle-database.js'
 import {
   clearDataReceipts,
-  documentMoveOperations,
   documents,
   documentSources,
   explicitPageTargets
@@ -29,7 +28,6 @@ export function createClearDataDatabase(sqlite: DatabaseSync, db: LociDrizzleDat
         }
         // FTS5 虚拟表无法通过 Drizzle 或外键级联清理。
         sqlite.exec('DELETE FROM documents_fts')
-        db.delete(documentMoveOperations).run()
         if (scope === 'sources') {
           db.delete(documentSources).run()
         } else {

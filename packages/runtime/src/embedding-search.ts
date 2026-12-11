@@ -1,6 +1,10 @@
 import { documentPath, type DocumentSearchHit, type DocumentSearchInput } from '@loci/shared'
 import type { LociDatabase } from './database.js'
-import { findBestPassage, readMarkdownSection } from './document-content-utils.js'
+import {
+  findBestPassage,
+  listMarkdownSections,
+  readMarkdownSection
+} from './document-content-utils.js'
 import type { EmbeddingChunkLocation } from './embedding-chunks.js'
 import { embeddingIndexKey, type EmbeddingModel } from './embedding-catalog.js'
 
@@ -64,30 +68,33 @@ export function searchEmbeddingSections(
       const document = database.getDocument(documentId)
       if (!document) continue
       const { content, ...summary } = document
-      // 整篇或父小节共用一条向量时，在该片段覆盖的小节内定位可读原文。
-      const passage =
-        location.sectionIds.length > 1
-          ? findBestPassage(
-              content,
-              queries[queryIndex].query,
-              document.title,
-              documentId,
-              new Set(location.sectionIds)
-            )
+      // 整篇或父小节共用一条向量时，优先按词面重叠定位小节；无重叠时跳过空标题父小节。
+      const allowed = location.sectionIds.length > 1 ? new Set(location.sectionIds) : undefined
+      const passage = allowed
+        ? findBestPassage(content, queries[queryIndex].query, document.title, documentId, allowed)
+        : undefined
+      const nonEmptySectionId =
+        allowed && !passage?.paragraph
+          ? listMarkdownSections(content, document.title, documentId).find(
+              (item) => allowed.has(item.id) && item.body.trim().length > 0
+            )?.id
           : undefined
-      const sectionId = passage?.sectionId ?? location.sectionIds[0]
+      const sectionId = nonEmptySectionId ?? passage?.sectionId ?? location.sectionIds[0]
       if (hits.has(sectionId)) continue
       const section = readMarkdownSection(content, sectionId, documentId, document.title)
       if (!section) continue
+      const slicePreview = content.slice(location.startOffset, location.endOffset).trim()
       const preview =
         passage?.paragraph ||
-        (passage ? section.content : content.slice(location.startOffset, location.endOffset).trim())
+        (nonEmptySectionId ? section.content : undefined) ||
+        slicePreview ||
+        section.content
       hits.set(sectionId, {
         ...summary,
         path: documentPath(summary),
         sectionId,
         sectionTitle: section.title,
-        headingPath: passage ? section.headingPath : location.headingPath,
+        headingPath: section.headingPath,
         paragraph: preview.slice(0, 320),
         truncated: preview.length > 320,
         matchesFrom: [model.id]

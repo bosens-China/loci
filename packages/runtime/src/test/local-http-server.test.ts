@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { safeClientError } from '../local-http-response.js'
 import { startLocalHttpServer } from '../local-http-server.js'
 import { acquireCrawlRuntimeLock } from '../runtime-lock.js'
 import { createLocalRuntime } from '../local-runtime.js'
@@ -226,4 +228,100 @@ describe('本机 HTTP 服务', () => {
     })
     expect(await setupResponse.json()).toMatchObject({ status: { client: 'pi', overall: 'ready' } })
   })
+
+  it('拦截跨站 Sec-Fetch-Site 请求、非法静态路径，支持超 1MB 文档编辑与跨平台路径脱敏', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'loci-http-safety-'))
+    const assetsDir = join(root, 'assets')
+    mkdirSync(assetsDir, { recursive: true })
+    writeFileSync(join(assetsDir, 'index.html'), '<!doctype html><title>App</title>')
+    const runtime = createLocalRuntime({
+      dataDir: join(root, 'data'),
+      cacheDir: join(root, 'cache')
+    })
+    const devOrigin = 'http://127.0.0.1:12333'
+    const server = await startLocalHttpServer(runtime, { assetsDir, devOrigin })
+    cleanups.push(async () => {
+      await server.close()
+      await runtime.close()
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    const crossSiteGet = await fetch(`${server.endpoint}/api/libraries`, {
+      headers: { 'sec-fetch-site': 'cross-site' }
+    })
+    expect(crossSiteGet.status).toBe(403)
+
+    const sameSiteWithoutDevOrigin = await fetch(`${server.endpoint}/api/libraries`, {
+      headers: { 'sec-fetch-site': 'same-site', origin: 'http://127.0.0.1:9999' }
+    })
+    expect(sameSiteWithoutDevOrigin.status).toBe(403)
+
+    const sameSiteWithDevOrigin = await fetch(`${server.endpoint}/api/libraries`, {
+      headers: { 'sec-fetch-site': 'same-site', origin: devOrigin }
+    })
+    expect(sameSiteWithDevOrigin.status).toBe(200)
+
+    const sameOriginGet = await fetch(`${server.endpoint}/api/libraries`, {
+      headers: { 'sec-fetch-site': 'same-origin' }
+    })
+    expect(sameOriginGet.status).toBe(200)
+
+    expect(await rawGetStatus(server.port, '/%E0%A4%A')).toBe(400)
+    expect(await rawGetStatus(server.port, '/index.html%00.js')).toBe(400)
+    const assetOk = await fetch(`${server.endpoint}/index.html`)
+    expect(assetOk.status).toBe(200)
+    expect(await assetOk.text()).toContain('<title>App</title>')
+
+    const library = runtime.createSource({ url: 'https://large-doc.test' })
+    const largeContent = '# Large\n\n' + '段落内容 '.repeat(240_000)
+    const created = await fetch(`${server.endpoint}/api/libraries/${library.id}/documents`, {
+      method: 'POST',
+      headers: { origin: server.endpoint },
+      body: JSON.stringify({ title: 'Large Doc', path: '/large.md', content: largeContent })
+    })
+    expect(created.status).toBe(201)
+    const doc = (await created.json()) as { id: string }
+
+    const updatedContent = largeContent + '\n\n## More\n\nupdated'
+    const updated = await fetch(`${server.endpoint}/api/documents/${doc.id}`, {
+      method: 'PUT',
+      headers: { origin: server.endpoint },
+      body: JSON.stringify({ content: updatedContent })
+    })
+    expect(updated.status).toBe(200)
+    expect(runtime.getDocument(doc.id).content.length).toBe(updatedContent.length)
+
+    expect(safeClientError(new Error('open /home/alice/.local/share/loci/db failed'))).toBe(
+      '请求无法完成'
+    )
+    expect(
+      safeClientError(new Error('Failed writing C:\\Users\\alice\\AppData\\Local\\Loci'))
+    ).toBe('请求无法完成')
+    expect(safeClientError(new Error('未找到文档目标：/guide/routing/setup.md'))).toBe(
+      '未找到文档目标：/guide/routing/setup.md'
+    )
+    expect(safeClientError(new Error('无法访问 https://example.com/Users/guide'))).toBe(
+      '无法访问 https://example.com/Users/guide'
+    )
+  })
 })
+
+function rawGetStatus(port: number, rawPath: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'GET',
+        path: rawPath,
+        headers: { host: `127.0.0.1:${port}` }
+      },
+      (res) => {
+        res.resume()
+        res.once('end', () => resolve(res.statusCode ?? 0))
+      }
+    )
+    req.once('error', reject)
+    req.end()
+  })
+}

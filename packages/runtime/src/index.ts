@@ -16,12 +16,9 @@ export {
   type BackupImportSummary
 } from './database-backup.js'
 export * from './database-backup-archive.js'
-export * from './document-move-database.js'
 export * from './database.js'
 export * from './database-lifecycle.js'
-export * from './interaction-preferences.js'
 export * from './local-runtime.js'
-export * from './local-source-sync.js'
 export * from './local-http-server.js'
 export * from './crawl-history-database.js'
 export * from './document-content-database.js'

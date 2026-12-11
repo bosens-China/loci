@@ -4,6 +4,7 @@ import type {
   SaveHostnameCrawlPolicyInput,
   DocumentSource,
   LibraryFilters,
+  LibrarySummary,
   ResolvedSourceDiscovery
 } from '@loci/shared'
 import type { LocalSourceMutationDatabase } from './local-source-mutation-database.js'
@@ -20,9 +21,7 @@ import type { SourceConfig } from './database-local-source.js'
 import type { DocumentContentDatabase, StoredDocument } from './document-content-database.js'
 import type { EmbeddingDatabase } from './embedding-database.js'
 import type { MutationDatabase } from './document-mutation.js'
-import type { MoveDocumentsInput, MoveDocumentsResult } from './document-move-database.js'
 import type { ExplicitPageDatabase } from './explicit-page-database.js'
-import type { InteractionPreferencesDatabase } from './interaction-preferences.js'
 import type { HostnameCrawlPolicyDatabase } from './hostname-crawl-policy-database.js'
 import type { SettingsDatabase } from './settings-database.js'
 import type { SkillInstallationDatabase } from './skill-database.js'
@@ -48,7 +47,6 @@ export interface LociDatabase
     CategoryDatabase,
     ClearDataDatabase,
     SettingsDatabase,
-    InteractionPreferencesDatabase,
     HostnameCrawlPolicyDatabase,
     CrawlHistoryDatabase,
     MutationDatabase,
@@ -68,6 +66,7 @@ export interface LociDatabase
   readSnapshot: <T>(read: () => T) => T
   listSources: (filters?: LibraryFilters) => DocumentSource[]
   getSource: (id: string) => DocumentSource
+  getLibrarySummary: (id: string) => LibrarySummary | undefined
   updateResolvedSource: (
     id: string,
     firstUrl: string,
@@ -92,6 +91,5 @@ export interface LociDatabase
     options?: BackupImportOptions,
     operationId?: string
   ) => Promise<BackupImportSummary>
-  moveDocumentsToNewSource: (input: MoveDocumentsInput) => MoveDocumentsResult
   close: () => void
 }

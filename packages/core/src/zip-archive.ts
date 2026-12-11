@@ -30,11 +30,16 @@ export async function collectArchiveStream(
 ): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
-  for await (const chunk of stream) {
-    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += value.length
-    if (total > maxBytes) throw new Error(tooLargeMessage)
-    chunks.push(value)
+  try {
+    for await (const chunk of stream) {
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      total += value.length
+      if (total > maxBytes) throw new Error(tooLargeMessage)
+      chunks.push(value)
+    }
+  } catch (error) {
+    if ('destroy' in stream && typeof stream.destroy === 'function') stream.destroy()
+    throw error
   }
   return Buffer.concat(chunks)
 }

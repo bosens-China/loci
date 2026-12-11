@@ -2,7 +2,7 @@
 
 `startLocalHttpServer(runtime, { port?, assetsDir?, devOrigin?, currentVersion? })` 返回 `{ port, endpoint, close }`。默认使用系统分配的端口，监听 `127.0.0.1`。前台 UI 退出时依次等待 `server.close()` 和 `runtime.close()`。开发脚本在 `127.0.0.1:12333` 启动 Vite，在 `127.0.0.1:12334` 启动本机 API。
 
-请求和响应使用 JSON，ZIP 导入导出除外。JSON 请求上限为 1 MiB。浏览器写请求的 `Origin` 和所有请求的 `Host` 必须匹配本机服务地址或显式配置的回环开发地址。CLI 可以省略 `Origin`。错误响应为 `{ error: string }`。校验失败返回 `400`，来源或 Host 校验失败返回 `403`，缺少资源或路由返回 `404`，资源锁冲突返回 `409`，未配置 Agent 接入时 Agent 路由返回 `503`。
+请求和响应使用 JSON，ZIP 导入导出除外。普通 JSON 请求上限为 1 MiB，创建与编辑文档或小节的 JSON 请求上限为 16 MiB，备份 ZIP 导入上限为 512 MiB。所有 `/api/*` 请求均校验 `Sec-Fetch-Site` 拒绝浏览器跨站请求；浏览器写请求的 `Origin` 和所有请求的 `Host` 必须匹配本机服务地址或显式配置的回环开发地址。CLI 可以省略 `Origin` 与 `Sec-Fetch-Site`。错误响应为 `{ error: string }`。校验失败返回 `400`，来源或 Host 校验失败返回 `403`，缺少资源或路由返回 `404`，资源锁冲突返回 `409`，未配置 Agent 接入时 Agent 路由返回 `503`。
 
 ## 文档库与内容
 
@@ -63,7 +63,7 @@
 
 `LibraryCrawlStatus` 包含 `libraryId`、`runId`、`kind`、`status`、`progress: { discovered, processed, succeeded, failed, currentUrl }`、`startedAt`、`finishedAt` 和 `error`。后三个字段及 `currentUrl` 可为 `null`，时间使用 ISO 8601。CLI 和 Web 共用本机 SQLite 中各库的最近一次抓取记录。部分页面失败且有成功页时为 `completed_with_errors`，全部页面失败为 `failed`。整库全部页面失败时 `error` 包含首个具体原因。可选 `failures: Array<{ url: string, message: string }>` 按本次运行的失败记录顺序最多返回 20 条。取消为 `cancelled`。持有者异常退出后查询会收口遗留的 `running` 为 `failed`，并保留中断原因与最后进度。`crawl-status` 可跨进程、跨服务重启读取。
 
-`ForegroundCrawlState` 包含 `libraryId`、`kind: 'sync' \| 'pages'`、`status: 'running' \| 'completed' \| 'completed_with_errors' \| 'failed' \| 'cancelled'`、`progress: CrawlProgress \| null`、`error: string \| null`。同一前台服务内，同库同抓取类型、同目标的在途请求复用任务和进度，其他在途请求返回 `409`。旧版审查库的普通更新只刷新已收录的 URL 和已登记的指定页面。终态后再次 POST 可以重试或更新。轮询返回此 HTTP 服务最近启动或跟随的任务，服务重启后为 `null`。跨进程跟随已有抓取时取消只结束本入口的等待。`pages` 完成时额外返回 `items: [{ url, status, message? }]`，逐项状态为 `inserted`、`updated`、`unchanged`、`missing` 或 `failed`。手工文档在远端抓取成功时返回 `unchanged`，远端缺失时返回 `missing`，两种情况均保留本地文档。调用方可结合 `progress.failed` 显示部分成功结果。CLI 直接等待 `runLocalSourceSync` 或 `runtime.fetchPages` 时可传进度回调及 `AbortSignal`。
+`ForegroundCrawlState` 包含 `libraryId`、`kind: 'sync' \| 'pages'`、`status: 'running' \| 'completed' \| 'completed_with_errors' \| 'failed' \| 'cancelled'`、`progress: CrawlProgress \| null`、`error: string \| null`。同一前台服务内，同库同抓取类型、同目标的在途请求复用任务和进度，其他在途请求返回 `409`。旧版审查库的普通更新只刷新已收录的 URL 和已登记的指定页面。终态后再次 POST 可以重试或更新。轮询返回此 HTTP 服务最近启动或跟随的任务，服务重启后为 `null`。跨进程跟随已有抓取时取消只结束本入口的等待。`pages` 完成时额外返回 `items: [{ url, status, message? }]`，逐项状态为 `inserted`、`updated`、`unchanged`、`missing` 或 `failed`。手工文档在远端抓取成功时返回 `unchanged`，远端缺失时返回 `missing`，两种情况均保留本地文档。调用方可结合 `progress.failed` 显示部分成功结果。CLI 直接等待 `runtime.crawlSource` 或 `runtime.fetchPages` 时可传进度回调及 `AbortSignal`。
 
 ## Agent、浏览器、设置和备份
 

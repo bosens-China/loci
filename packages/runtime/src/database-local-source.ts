@@ -1,7 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GithubBlockedState } from '@loci/core'
 import { getHostname, normalizeScopePath, normalizeUrl } from '@loci/core'
-import type { DocumentSource, LibraryFilters, ResolvedSourceDiscovery } from '@loci/shared'
+import type {
+  DocumentSource,
+  LibraryFilters,
+  LibrarySummary,
+  ResolvedSourceDiscovery
+} from '@loci/shared'
 import { and, count, desc, eq, max, ne, sql } from 'drizzle-orm'
 import { toDocumentSource } from './database-values.js'
 import type { LociDrizzleDatabase } from './drizzle-database.js'
@@ -226,4 +231,27 @@ export function readDocumentSource(database: LociDrizzleDatabase, id: string): D
     .get()
   if (!row) throw new Error('文档源不存在')
   return toDocumentSource(row)
+}
+
+export function readLibrarySummary(
+  database: LociDrizzleDatabase,
+  id: string
+): LibrarySummary | undefined {
+  const row = database
+    .select(sourceSelection)
+    .from(documentSources)
+    .leftJoin(documents, eq(documents.sourceId, documentSources.id))
+    .where(eq(documentSources.id, id))
+    .groupBy(documentSources.id)
+    .get()
+  if (!row) return undefined
+  const source = toDocumentSource(row)
+  const languages = database
+    .selectDistinct({ language: documents.language })
+    .from(documents)
+    .where(eq(documents.sourceId, id))
+    .orderBy(documents.language)
+    .all()
+    .map((item) => item.language)
+  return { ...source, pageCount: source.pages, languages }
 }

@@ -82,21 +82,15 @@ export function prepareBackupImport(
     if (sameId) replaced.add(row.id)
     for (const id of matching) replaced.add(id)
   }
-  // FTS5 和历史移动回执没有外键，其余正文、显式页与运行记录由 SQLite 级联清理。
+  // FTS5 没有外键，其余正文、显式页与运行记录由 SQLite 级联清理。
   if (replaceAll) {
-    database.exec(
-      'DELETE FROM documents_fts; DELETE FROM document_sources; DELETE FROM categories; DELETE FROM document_move_operations'
-    )
+    database.exec('DELETE FROM documents_fts; DELETE FROM document_sources; DELETE FROM categories')
     if (backup.data.settings) database.exec('DELETE FROM hostname_crawl_policies')
   } else {
     const deleteIndex = database.prepare('DELETE FROM documents_fts WHERE source_id = ?')
     const deleteSource = database.prepare('DELETE FROM document_sources WHERE id = ?')
-    const deleteMoves = database.prepare(
-      'DELETE FROM document_move_operations WHERE target_source_id = ?'
-    )
     for (const id of matchedIds) {
       deleteIndex.run(id)
-      deleteMoves.run(id)
       deleteSource.run(id)
     }
   }

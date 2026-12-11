@@ -284,15 +284,6 @@ describe('createDatabase', () => {
         githubArchiveLimitMb: 200,
         githubMarkdownLimitMb: 100
       })
-      expect(database.getInteractionPreference('cli', 'source-create')).toBeNull()
-      database.setInteractionPreference('cli', 'source-create', {
-        mode: 'browser',
-        pageLimit: 500
-      })
-      expect(database.getInteractionPreference('cli', 'source-create')).toEqual({
-        mode: 'browser',
-        pageLimit: 500
-      })
       database.deleteSource(source.id)
       expect(database.searchDocuments('Components')).toEqual([])
       expect(() =>

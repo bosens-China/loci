@@ -1,6 +1,13 @@
+import { createZipArchive } from '@loci/core'
+import { fromBufferPromise } from 'yauzl'
 import { describe, expect, it } from 'vitest'
-import { createBackupArchive } from '../database-backup-archive.js'
+import {
+  createBackupArchive,
+  MAX_BACKUP_ARCHIVE_ENTRIES,
+  parseBackupArchive
+} from '../database-backup-archive.js'
 import { createDatabase } from '../database.js'
+import { readRuntimeVersion } from '../update-check.js'
 
 describe('database backup', () => {
   it('uses a checksummed ZIP index and restores the split archive', async () => {
@@ -225,6 +232,46 @@ describe('database backup', () => {
     } finally {
       sourceDatabase.close()
       targetDatabase.close()
+    }
+  })
+
+  it('备份索引写入当前运行时版本，并拦截超出条目上限或累计解压上限的归档', async () => {
+    const database = createDatabase(':memory:')
+    try {
+      const archive = await database.exportBackupArchive()
+      const zip = await fromBufferPromise(archive, { lazyEntries: true })
+      let indexContent = ''
+      try {
+        for await (const entry of zip.eachEntry()) {
+          if (entry.fileName !== 'index.json') continue
+          const chunks: Buffer[] = []
+          for await (const chunk of await zip.openReadStreamPromise(entry)) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+          }
+          indexContent = Buffer.concat(chunks).toString('utf8')
+        }
+      } finally {
+        if (zip.isOpen) zip.close()
+      }
+      expect(JSON.parse(indexContent)).toMatchObject({ appVersion: readRuntimeVersion() })
+
+      const tooManyEntries = await createZipArchive(
+        Array.from({ length: MAX_BACKUP_ARCHIVE_ENTRIES + 1 }, (_, index) => ({
+          path: `entry-${index}.json`,
+          buffer: Buffer.from('[]')
+        }))
+      )
+      await expect(parseBackupArchive(tooManyEntries)).rejects.toThrow('条目数量超出上限')
+
+      const cumulativeTooLarge = await createZipArchive([
+        { path: 'part-1.json', buffer: Buffer.alloc(700, 'a') },
+        { path: 'part-2.json', buffer: Buffer.alloc(700, 'b') }
+      ])
+      await expect(
+        parseBackupArchive(cumulativeTooLarge, { maxUncompressedBytes: 1024 })
+      ).rejects.toThrow('解压后过大')
+    } finally {
+      database.close()
     }
   })
 })

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,7 +26,7 @@ const backend: EmbeddingBackend = {
       texts.map((text) => {
         if (id === failOnQuery && text === 'router') throw new Error('模型推理失败')
         const vector = new Float32Array(dimensions)
-        vector[text.includes('morecontext') ? 1 : 0] = 1
+        vector[text.includes('morecontext') || text === 'semantic lookup' ? 1 : 0] = 1
         return vector
       }),
     close: async () => undefined
@@ -84,9 +84,29 @@ it('三路定位采用小节去重，保留同文档的第二小节和完整 Mar
   runtime.embeddings.start('bge-m3')
   expect(await runtime.embeddings.wait('bge-m3')).toMatchObject({ indexed: 2, total: 2 })
   const key = embeddingIndexKey(EMBEDDING_MODELS['bge-m3'])
-  const whole = runtime.database.listEmbeddingBatch(key, '', [library.id])[0]
-  expect(whole.chunks).toMatchObject([
-    { startOffset: 0, endOffset: (primary + '\n\n' + secondary).length }
+  const bgeEntry = runtime.database.listEmbeddingBatch(key, '', [library.id])[0]
+  expect(bgeEntry.chunks).toMatchObject([
+    { startOffset: 0, endOffset: primary.length + 2, sectionIds: [`${doc.id}:section:0`] },
+    {
+      startOffset: primary.length + 2,
+      endOffset: (primary + '\n\n' + secondary).length,
+      sectionIds: [`${doc.id}:section:1`]
+    }
+  ])
+  const semanticOnly = await runtime.searchDocumentSections({
+    queries: 'semantic lookup',
+    libraryIds: [library.id],
+    limit: 1,
+    includeContent: true
+  })
+  expect(semanticOnly.hits).toMatchObject([
+    {
+      id: doc.id,
+      sectionId: `${doc.id}:section:1`,
+      sectionTitle: 'Details',
+      content: secondary,
+      matchesFrom: ['minilm', 'bge-m3']
+    }
   ])
 
   const server = await startLocalHttpServer(runtime)
@@ -268,3 +288,82 @@ it('不同进程复用同一次模型安装，支持跨进程取消和重试', a
     expect(JSON.parse(stdout)).toMatchObject({ installed: true, indexed: 0, total: 0 })
   expect(readFileSync(join(root, 'attempts'), 'utf8')).toBe('download\ndownload\n')
 }, 22_000)
+
+it('忽略损坏的状态文件，并在建索引中途插入更小 ID 文档时回绕补齐', async () => {
+  let insertLowId: (() => void) | undefined
+  const customDir = mkdtempSync(join(tmpdir(), 'loci-embedding-wrap-'))
+  mkdirSync(join(customDir, 'embeddings'), { recursive: true })
+  writeFileSync(join(customDir, 'embeddings', 'minilm.json'), '{broken-json')
+
+  const wrapRuntime = createLocalRuntime({
+    dataDir: customDir,
+    cacheDir: customDir,
+    launchEmbeddingRefresh: () => undefined,
+    embeddingBackend: {
+      isInstalled: () => true,
+      install: async () => undefined,
+      open: async ({ dimensions }) => ({
+        countTokens: (text) => text.length + 2,
+        embed: async (texts) => {
+          const trigger = insertLowId
+          insertLowId = undefined
+          trigger?.()
+          return texts.map(() => {
+            const vector = new Float32Array(dimensions)
+            vector[0] = 1
+            return vector
+          })
+        },
+        close: async () => undefined
+      })
+    }
+  })
+  try {
+    const firstLibrary = wrapRuntime.createSource({ url: 'https://wrap-high.test' })
+    const secondLibrary = wrapRuntime.createSource({ url: 'https://wrap-low.test' })
+    const highDoc = wrapRuntime.createDocument(firstLibrary.id, {
+      title: 'High',
+      path: '/high.md',
+      content: '# High\n\ninitial document'
+    })
+    const templateDoc = wrapRuntime.createDocument(secondLibrary.id, {
+      title: 'Seed',
+      path: '/low.md',
+      content: '# Low\n\nseed'
+    })
+    const snapshot = wrapRuntime.database.exportBackup({ libraryIds: [secondLibrary.id] })
+    wrapRuntime.deleteDocuments(secondLibrary.id, templateDoc.id)
+    // 构造排序早于 highDoc.id 的最小 UUID，在首次 embed 期间写入第二个文档库。
+    insertLowId = () => {
+      wrapRuntime.database.importBackup({
+        ...snapshot,
+        data: {
+          ...snapshot.data,
+          documents: [
+            {
+              ...snapshot.data.documents[0]!,
+              id: '00000000-0000-0000-0000-000000000000',
+              title: 'Low',
+              markdown: '# Low\n\ninserted while indexing ' + highDoc.id
+            }
+          ]
+        }
+      })
+    }
+
+    expect(wrapRuntime.embeddings.getStatus('minilm')).toMatchObject({
+      installed: true,
+      indexed: 0,
+      total: 1
+    })
+    wrapRuntime.embeddings.start('minilm')
+    expect(await wrapRuntime.embeddings.wait('minilm')).toMatchObject({
+      installed: true,
+      indexed: 2,
+      total: 2
+    })
+  } finally {
+    await wrapRuntime.close()
+    rmSync(customDir, { recursive: true, force: true })
+  }
+})

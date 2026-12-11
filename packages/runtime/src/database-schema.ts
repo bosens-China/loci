@@ -152,22 +152,5 @@ export const LOCI_DATABASE_SCHEMA = `
     created_at INTEGER NOT NULL
   ) STRICT;
 
-  CREATE TABLE IF NOT EXISTS document_move_operations (
-    operation_id TEXT PRIMARY KEY,
-    request_hash TEXT NOT NULL,
-    target_source_id TEXT NOT NULL,
-    moved_count INTEGER NOT NULL,
-    deleted_source_ids_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  ) STRICT;
-
-  CREATE TABLE IF NOT EXISTS interaction_preferences (
-    scope TEXT NOT NULL,
-    preference_key TEXT NOT NULL,
-    value_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(scope, preference_key)
-  ) STRICT;
-
   ${SKILL_INSTALLATIONS_SCHEMA}
 `

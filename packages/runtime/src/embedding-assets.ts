@@ -65,6 +65,11 @@ async function download(
         signal: AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]),
         headers: received ? { Range: `bytes=${received}-` } : undefined
       })
+      if (response.status === 416) {
+        await response.body?.cancel()
+        await rm(partial, { force: true })
+        throw new Error('下载续传范围失效（HTTP 416）')
+      }
       if (!response.ok || !response.body) {
         await response.body?.cancel()
         throw new Error(`下载失败（HTTP ${response.status}）`)
@@ -137,13 +142,17 @@ export function createEmbeddingBackend(dataDir: string): EmbeddingBackend {
         if (engineReady()) return
         await mkdir(stage, { recursive: true })
         await writeFile(join(stage, 'package.json'), '{"private":true}', { mode: 0o600 })
+        const registry =
+          process.env.NPM_CONFIG_REGISTRY?.trim() ||
+          process.env.npm_config_registry?.trim() ||
+          'https://registry.npmjs.org'
         const args = [
           'install',
           '--ignore-scripts',
           '--no-audit',
           '--no-fund',
           '--no-package-lock',
-          '--registry=https://registry.npmjs.org',
+          `--registry=${registry}`,
           `onnxruntime-node@${engineVersion}`,
           `@huggingface/tokenizers@${tokenizerVersion}`
         ]
@@ -159,6 +168,8 @@ export function createEmbeddingBackend(dataDir: string): EmbeddingBackend {
           throw new Error('无法安装本机推理引擎，请检查 npm 和网络后重试')
         }
         await writeFile(join(stage, 'ready'), '')
+        if (engineReady()) return
+        await rm(engine, { recursive: true, force: true })
         await rename(stage, engine)
       } finally {
         try {
@@ -187,7 +198,11 @@ export function createEmbeddingBackend(dataDir: string): EmbeddingBackend {
       await ensureEngine(signal)
       const directory = modelDir(model)
       await mkdir(directory, { recursive: true })
-      const base = `https://huggingface.co/${model.repository}/resolve/${model.revision}/`
+      const hfEndpoint = (process.env.HF_ENDPOINT?.trim() || 'https://huggingface.co').replace(
+        /\/+$/u,
+        ''
+      )
+      const base = `${hfEndpoint}/${model.repository}/resolve/${model.revision}/`
       await download(
         base + model.tokenizer.path,
         join(directory, 'tokenizer.json'),

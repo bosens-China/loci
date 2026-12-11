@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DOCUMENT_SOURCE_DEFAULTS } from '@loci/shared'
+import { createDocumentQuery } from '../document-query.js'
 import { createLocalRuntime, type LocalRuntime } from '../local-runtime.js'
 import { startLocalHttpServer } from '../local-http-server.js'
 
@@ -162,8 +163,98 @@ describe('跨入口文档查询与读取', () => {
       })
       expect(denied.status).toBe(403)
       expect(runtime.listLibraries('guide')[0]?.pageCount).toBe(4)
+
+      const single = await fetch(`${server.endpoint}/api/libraries/${libraryId}`)
+      expect(single.status).toBe(200)
+      expect(await single.json()).toMatchObject({
+        id: libraryId,
+        name: 'Guide',
+        pageCount: 4,
+        languages: ['en']
+      })
+      const missing = await fetch(`${server.endpoint}/api/libraries/missing-library-id`)
+      expect(missing.status).toBe(404)
+      expect(await missing.json()).toEqual({ error: '文档库不存在' })
     } finally {
       await server.close()
     }
+  })
+
+  it('过滤独立连字符后保持 FTS 全词匹配，并在混合检索分页时惰性加载正文', () => {
+    runtime.database.saveDocument({
+      sourceId: libraryId,
+      relativePath: 'guide/cli-flags.md',
+      url: 'https://example.test/cli-flags',
+      title: 'Vue Router CLI',
+      markdown: '# Vue Router\n\nRun tsc with --watch for incremental checks',
+      fetchMode: 'http',
+      language: 'en',
+      crawledAt: '2026-08-03T00:00:00.000Z'
+    })
+    const hyphenSearch = runtime.searchDocuments({
+      libraryIds: [libraryId],
+      queries: ['Vue - Router', 'tsc -- --watch']
+    })
+    expect(hyphenSearch.retrieval).toEqual([
+      { query: 'Vue - Router', mode: 'all' },
+      { query: 'tsc -- --watch', mode: 'all' }
+    ])
+    expect(hyphenSearch.hits[0]?.title).toBe('Vue Router CLI')
+
+    const unpagedTitle = 'Batch 14'
+    for (let i = 0; i < 15; i++) {
+      runtime.database.saveDocument({
+        sourceId: libraryId,
+        relativePath: `guide/batch/doc-${i}.md`,
+        url: `https://example.test/batch/${i}`,
+        title: `Batch ${i}`,
+        markdown: `# Batch ${i}\n\n${i === 0 ? 'router router router' : 'router'} match ${i}`,
+        fetchMode: 'http',
+        language: 'en',
+        crawledAt: '2026-08-04T00:00:00.000Z'
+      })
+    }
+    const unpagedId = runtime.database
+      .listDocumentSummaries(libraryId)
+      .find((item) => item.title === unpagedTitle)!.id
+    const semanticTarget = runtime.readDocuments({
+      libraryId,
+      targets: '/guide/routing/api.md'
+    })[0]!
+    const guardedQuery = createDocumentQuery(
+      {
+        ...runtime.database,
+        getDocument: (id) => {
+          if (id === unpagedId) throw new Error('不应在首页混合检索时加载未翻页文档正文')
+          return runtime.database.getDocument(id)
+        }
+      },
+      root
+    )
+    const hybrid = guardedQuery.searchDocuments(
+      { libraryIds: [libraryId], queries: 'router', limit: 2 },
+      () => [
+        [
+          {
+            id: semanticTarget.id,
+            sourceId: libraryId,
+            sourceName: 'Guide',
+            title: semanticTarget.title,
+            url: semanticTarget.url,
+            folder: semanticTarget.folder,
+            language: 'en',
+            updatedAt: semanticTarget.updatedAt,
+            path: semanticTarget.path,
+            sectionId: `${semanticTarget.id}:section:0`,
+            sectionTitle: 'API',
+            paragraph: 'router definition',
+            truncated: false,
+            matchesFrom: ['minilm']
+          }
+        ]
+      ]
+    )
+    expect(hybrid.total).toBeGreaterThan(15)
+    expect(hybrid.hits).toHaveLength(2)
   })
 })

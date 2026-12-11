@@ -12,6 +12,8 @@ export interface EmbeddingChunk {
   location: EmbeddingChunkLocation
 }
 
+const SECTION_CHUNK_TARGET_TOKENS = 512
+
 /** 片段按原文的 UTF-16 偏移定位，只有向量输入附加标题上下文。 */
 export function* splitEmbeddingMarkdown(
   document: { id: string; title: string; markdown: string },
@@ -48,10 +50,12 @@ export function* splitEmbeddingMarkdown(
     }
   }
 
-  // 整篇优先按字符数判断，实际分词仍要给特殊标记和多 token 字符留出空间。
-  if (markdown.length <= maxTokens) {
+  const sectionLimit = Math.min(maxTokens, SECTION_CHUNK_TARGET_TOKENS)
+  const wholeLimit = sections.length > 1 ? sectionLimit : maxTokens
+  // 整篇优先按字符数判断；多小节长文按小节目标上限切分，单小节仍可整段使用模型上限。
+  if (markdown.length <= wholeLimit) {
     const whole = markdown.trim() ? markdown : title
-    if (countTokens(whole) <= maxTokens) {
+    if (countTokens(whole) <= wholeLimit) {
       yield { text: whole, location: locate(0, markdown.length) }
       return
     }
@@ -65,18 +69,18 @@ export function* splitEmbeddingMarkdown(
 
   function* splitRange(start: number, end: number, minLevel: number): Generator<EmbeddingChunk> {
     const prefix = prefixAt(start)
-    const fits = (from: number, to: number) =>
-      to - from <= maxTokens && countTokens(prefix + markdown.slice(from, to)) <= maxTokens
+    const fits = (from: number, to: number, limit = maxTokens) =>
+      to - from <= limit && countTokens(prefix + markdown.slice(from, to)) <= limit
     const chunk = (from: number, to: number) => ({
       text: prefix + markdown.slice(from, to),
       location: locate(from, to)
     })
-    if (fits(start, end)) {
+    const sectionStarts = sections.slice(sectionAt(start) + 1, sectionAt(end - 1) + 1)
+    if (fits(start, end, sectionStarts.length ? sectionLimit : maxTokens)) {
       yield chunk(start, end)
       return
     }
 
-    const sectionStarts = sections.slice(sectionAt(start) + 1, sectionAt(end - 1) + 1)
     for (let level = minLevel; level <= 6; level++) {
       const cuts = sectionStarts.filter((section) => section.level === level)
       if (!cuts.length) continue
@@ -116,7 +120,7 @@ export function* splitEmbeddingMarkdown(
     }
   }
 
-  yield* splitRange(0, markdown.length, 2)
+  yield* splitRange(0, markdown.length, 1)
 }
 
 function safeCharacterEnd(text: string, end: number): number {

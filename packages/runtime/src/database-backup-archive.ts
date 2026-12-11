@@ -8,6 +8,17 @@ import {
 import { fromBufferPromise } from 'yauzl'
 import { z } from 'zod'
 import { parseLociBackup, type LociBackup } from './database-backup-schema.js'
+import { readRuntimeVersion } from './update-check.js'
+
+export const MAX_BACKUP_ARCHIVE_BYTES = 512 * 1024 * 1024
+export const MAX_BACKUP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
+export const MAX_BACKUP_ARCHIVE_ENTRIES = 32
+
+export interface BackupArchiveLimits {
+  maxArchiveBytes?: number
+  maxUncompressedBytes?: number
+  maxEntries?: number
+}
 
 const DATA_FILES = [
   ['categories.json', 'categories'],
@@ -67,7 +78,7 @@ export async function createBackupArchive(
     JSON.stringify({
       format: 'loci-backup-zip',
       version: 2,
-      appVersion: '1.2.1',
+      appVersion: readRuntimeVersion(),
       schemaVersion,
       scope: backup.scope,
       exportedAt: backup.exportedAt,
@@ -87,7 +98,14 @@ export async function createBackupArchive(
   ])
 }
 
-export async function parseBackupArchive(buffer: Buffer): Promise<BackupArchivePreview> {
+export async function parseBackupArchive(
+  buffer: Buffer,
+  limits: BackupArchiveLimits = {}
+): Promise<BackupArchivePreview> {
+  const maxArchiveBytes = limits.maxArchiveBytes ?? MAX_BACKUP_ARCHIVE_BYTES
+  const maxUncompressedBytes = limits.maxUncompressedBytes ?? MAX_BACKUP_UNCOMPRESSED_BYTES
+  const maxEntries = limits.maxEntries ?? MAX_BACKUP_ARCHIVE_ENTRIES
+  if (buffer.length > maxArchiveBytes) throw new Error('备份归档文件过大')
   const zip = await fromBufferPromise(buffer, {
     lazyEntries: true,
     validateEntrySizes: true,
@@ -95,11 +113,23 @@ export async function parseBackupArchive(buffer: Buffer): Promise<BackupArchiveP
   })
   const files = new Map<string, Buffer>()
   try {
+    if (zip.entryCount > maxEntries) throw new Error('备份归档条目数量超出上限')
+    let entries = 0
+    let totalBytes = 0
     for await (const entry of zip.eachEntry()) {
+      if (++entries > maxEntries) throw new Error('备份归档条目数量超出上限')
       validateEntryName(entry.fileName)
       if (entry.fileName.endsWith('/')) continue
       if (files.has(entry.fileName)) throw new Error(`备份归档包含重复文件：${entry.fileName}`)
-      files.set(entry.fileName, await collectArchiveStream(await zip.openReadStreamPromise(entry)))
+      const remainingBytes = maxUncompressedBytes - totalBytes
+      if (entry.uncompressedSize > remainingBytes) throw new Error('备份归档解压后过大')
+      const content = await collectArchiveStream(
+        await zip.openReadStreamPromise(entry),
+        remainingBytes,
+        '备份归档解压后过大'
+      )
+      totalBytes += content.length
+      files.set(entry.fileName, content)
     }
   } finally {
     if (zip.isOpen) zip.close()
@@ -152,7 +182,13 @@ export async function parseBackupArchive(buffer: Buffer): Promise<BackupArchiveP
 }
 
 function validateEntryName(path: string): void {
-  if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').includes('..')) {
+  if (
+    !path ||
+    path.includes('\0') ||
+    path.startsWith('/') ||
+    path.includes('\\') ||
+    path.split('/').includes('..')
+  ) {
     throw new Error('备份归档包含不安全路径')
   }
 }

@@ -2,7 +2,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { LOCI_DATABASE_SCHEMA } from '../database-schema.js'
 import { createDrizzleDatabase } from '../drizzle-database.js'
-import { createInteractionPreferencesDatabase } from '../interaction-preferences.js'
 import { createSettingsDatabase, initializeSettings } from '../settings-database.js'
 import { createSkillInstallationDatabase } from '../skill-database.js'
 
@@ -14,7 +13,6 @@ describe('Drizzle 数据库访问层', () => {
       const drizzleDatabase = createDrizzleDatabase(sqlite)
       initializeSettings(drizzleDatabase)
       const settings = createSettingsDatabase(drizzleDatabase)
-      const preferences = createInteractionPreferencesDatabase(drizzleDatabase)
       const skills = createSkillInstallationDatabase(drizzleDatabase)
 
       settings.saveSettings({ ...settings.getSettings(), theme: 'dark' })
@@ -22,14 +20,6 @@ describe('Drizzle 数据库访问层', () => {
         .prepare('SELECT theme FROM app_settings WHERE id = 1')
         .get() as unknown as { theme: string }
       expect(nativeSettings.theme).toBe('dark')
-
-      preferences.setInteractionPreference('cli', 'recent-source', { sourceId: 'source-1' })
-      const nativePreference = sqlite
-        .prepare(
-          'SELECT value_json FROM interaction_preferences WHERE scope = ? AND preference_key = ?'
-        )
-        .get('cli', 'recent-source') as unknown as { value_json: string }
-      expect(JSON.parse(nativePreference.value_json)).toEqual({ sourceId: 'source-1' })
 
       skills.saveSkillInstallationRecord({
         id: 'installation-1',

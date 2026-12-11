@@ -7,7 +7,6 @@ import {
   restoreDatabaseBackup
 } from './database-backup.js'
 import { createBackupArchive, parseBackupArchive } from './database-backup-archive.js'
-import { createInteractionPreferencesDatabase } from './interaction-preferences.js'
 import { createHostnameCrawlPolicyDatabase } from './hostname-crawl-policy-database.js'
 import {
   createCrawlHistoryDatabase,
@@ -29,6 +28,7 @@ import {
 import {
   listDocumentSources,
   readDocumentSource,
+  readLibrarySummary,
   readSourceConfig,
   updateResolvedSourceRecord
 } from './database-local-source.js'
@@ -39,13 +39,9 @@ import {
 import type { LociDatabase } from './database-types.js'
 import { commitSourceCrawl, writeCrawlDocuments } from './database-source-commit.js'
 import { createDrizzleDatabase } from './drizzle-database.js'
-import { moveDocumentsToNewSource } from './document-move-database.js'
 import { backupImportReceipts, documentSources } from './drizzle-schema.js'
 import { createCategoryDatabase, seedCategories } from './category-database.js'
-import {
-  createLocalSourceMutationDatabase,
-  createSourceInTransaction
-} from './local-source-mutation-database.js'
+import { createLocalSourceMutationDatabase } from './local-source-mutation-database.js'
 import { migrateDatabase } from './database-values.js'
 import { withImmediateTransaction, withTransaction } from './sqlite.js'
 
@@ -114,7 +110,6 @@ export function createDatabase(filename: string): LociDatabase {
           hostname
         })
       ),
-    ...createInteractionPreferencesDatabase(drizzle),
     ...createCrawlHistoryDatabase(database, drizzle),
     ...createMutationDatabase(database, drizzle),
     ...createDocumentContentDatabase(database, drizzle),
@@ -136,6 +131,7 @@ export function createDatabase(filename: string): LociDatabase {
       ),
     readSnapshot: (read) => withTransaction(database, read),
     getSource: (id) => readDocumentSource(drizzle, id),
+    getLibrarySummary: (id) => readLibrarySummary(drizzle, id),
     listSources: (filters) => listDocumentSources(drizzle, filters),
     updateResolvedSource: (id, firstUrl, mode, iconUrl, github, discovery) =>
       updateResolvedSourceRecord(database, id, firstUrl, mode, iconUrl, github, discovery),
@@ -177,14 +173,6 @@ export function createDatabase(filename: string): LociDatabase {
         (await parseBackupArchive(input)).backup,
         options,
         operationId
-      ),
-    moveDocumentsToNewSource: (input) =>
-      moveDocumentsToNewSource(
-        database,
-        drizzle,
-        input,
-        (source) => createSourceInTransaction(database, drizzle, source),
-        (id) => readDocumentSource(drizzle, id)
       ),
     close: () => database.close()
   }

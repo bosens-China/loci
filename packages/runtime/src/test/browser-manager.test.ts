@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -127,6 +127,49 @@ describe('BrowserManager', () => {
 
     const crawlLock = acquireCrawlRuntimeLock(join(root, 'data'), 'source-1', '测试抓取')
     crawlLock.release()
+  })
+
+  it('可执行文件存在且未改动时复用状态缓存，文件变更或移除后自动重验', async () => {
+    const root = temporaryRoot()
+    const executable = join(root, 'chrome-headless-shell')
+    writeFileSync(executable, 'binary-v1')
+    let version = 1
+    const manager = new BrowserManager({
+      browsersPath: join(root, 'playwright'),
+      lockRoot: root,
+      owner: '测试',
+      verify: async () => {
+        const current = version++
+        const exists = current <= 2
+        return {
+          installed: exists,
+          executable,
+          launchable: exists,
+          chromiumVersion: exists ? `133.0.${current}` : null,
+          playwrightVersion: '1.62.0',
+          error: null
+        }
+      }
+    })
+
+    const first = await manager.getStatus()
+    const cached = await manager.getStatus()
+    expect(first.chromiumVersion).toBe('133.0.1')
+    expect(cached.chromiumVersion).toBe('133.0.1')
+    expect(cached.checkedAt).toBe(first.checkedAt)
+
+    const nextMtime = new Date(Date.now() + 5_000)
+    utimesSync(executable, nextMtime, nextMtime)
+    const afterTouch = await manager.getStatus()
+    expect(afterTouch.chromiumVersion).toBe('133.0.2')
+
+    rmSync(executable)
+    const afterRemove = await manager.getStatus()
+    expect(afterRemove).toMatchObject({
+      installed: false,
+      launchable: false,
+      chromiumVersion: null
+    })
   })
 })
 

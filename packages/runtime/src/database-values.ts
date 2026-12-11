@@ -384,7 +384,7 @@ export function toSearchTokens(query: string): string[] {
         .normalize('NFKC')
         .trim()
         .split(/[^\p{L}\p{N}_-]+/u)
-        .filter(Boolean)
+        .filter((token) => /[\p{L}\p{N}]/u.test(token))
     )
   ]
 }

@@ -182,26 +182,6 @@ export const clearDataReceipts = sqliteTable('clear_data_receipts', {
   createdAt: integer('created_at').notNull()
 })
 
-export const documentMoveOperations = sqliteTable('document_move_operations', {
-  operationId: text('operation_id').primaryKey(),
-  requestHash: text('request_hash').notNull(),
-  targetSourceId: text('target_source_id').notNull(),
-  movedCount: integer('moved_count').notNull(),
-  deletedSourceIdsJson: text('deleted_source_ids_json').notNull(),
-  createdAt: text('created_at').notNull()
-})
-
-export const interactionPreferences = sqliteTable(
-  'interaction_preferences',
-  {
-    scope: text('scope').notNull(),
-    preferenceKey: text('preference_key').notNull(),
-    valueJson: text('value_json').notNull(),
-    updatedAt: text('updated_at').notNull()
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.preferenceKey] })]
-)
-
 export const skillInstallations = sqliteTable('skill_installations', {
   id: text('id').primaryKey(),
   skillName: text('skill_name').notNull(),

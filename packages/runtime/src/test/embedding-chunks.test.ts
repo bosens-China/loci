@@ -68,4 +68,29 @@ describe('Markdown 向量索引片段', () => {
     }
     expect(offset).toBe(markdown.length)
   })
+
+  it('大窗口模型对多小节长文按标题切分，但保留超 512 token 的独立单小节整段', () => {
+    const first = '# 概览\n\n' + '架构背景说明。'.repeat(90)
+    const second = '## 鉴权\n\n使用令牌访问接口。'
+    const markdown = first + '\n\n' + second
+    const count = (text: string) => text.length + 2
+    const pieces = [...splitEmbeddingMarkdown(doc(markdown), 8192, count)]
+    expect(pieces).toHaveLength(2)
+    expect(pieces[0]?.location).toEqual({
+      startOffset: 0,
+      endOffset: first.length + 2,
+      sectionIds: ['example:section:0'],
+      headingPath: ['概览']
+    })
+    expect(pieces[1]?.location).toEqual({
+      startOffset: first.length + 2,
+      endOffset: markdown.length,
+      sectionIds: ['example:section:1'],
+      headingPath: ['概览', '鉴权']
+    })
+
+    const singleSection = [...splitEmbeddingMarkdown(doc(first), 8192, count)]
+    expect(singleSection).toHaveLength(1)
+    expect(singleSection[0]?.location.sectionIds).toEqual(['example:section:0'])
+  })
 })

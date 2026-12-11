@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import type {
   BrowserOperationKind,
   BrowserOperationPhase,
@@ -44,29 +45,53 @@ export class BrowserManager {
   private operation: BrowserOperationStatus | null = null
   private active: ActiveOperation | null = null
   private verified: LocalBrowserStatus | null = null
+  private verifiedSignature: string | null = null
+  private verifying: Promise<LocalBrowserStatus> | null = null
   private readonly listeners = new Set<(operation: BrowserOperationStatus) => void>()
   private readonly runCommand: typeof runBrowserCommand
   private readonly verify: (browsersPath: string) => Promise<BrowserVerification>
+  private readonly hasCustomVerify: boolean
 
   constructor(private readonly options: BrowserManagerOptions) {
     this.runCommand = options.runCommand ?? runBrowserCommand
     this.verify = options.verify ?? browserStatus
+    this.hasCustomVerify = options.verify !== undefined
   }
 
   async getStatus(): Promise<LocalBrowserStatus> {
     if (this.active) return this.activeStatus()
-    const checked = await this.verify(this.options.browsersPath)
-    this.verified = {
-      installed: checked.installed,
-      launchable: checked.launchable,
-      executablePath: checked.executable,
-      chromiumVersion: checked.chromiumVersion,
-      playwrightVersion: checked.playwrightVersion,
-      checkedAt: new Date().toISOString(),
-      error: checked.error,
-      operation: cloneOperation(this.operation)
+    // 可执行文件仍存在且路径与修改时间未变化时复用上次启动验证结果，避免每次轮询冷启动浏览器。
+    if (this.verified && this.verifiedSignature !== null) {
+      const expectedPath = this.hasCustomVerify
+        ? this.verified.executablePath
+        : browserInstallationStatus(this.options.browsersPath).executable
+      const signature =
+        expectedPath === this.verified.executablePath ? readExecutableSignature(expectedPath) : null
+      if (signature !== null && signature === this.verifiedSignature) {
+        return { ...this.verified, operation: cloneOperation(this.operation) }
+      }
     }
-    return { ...this.verified, operation: cloneOperation(this.operation) }
+    this.verifying ??= (async () => {
+      try {
+        const checked = await this.verify(this.options.browsersPath)
+        this.verified = {
+          installed: checked.installed,
+          launchable: checked.launchable,
+          executablePath: checked.executable,
+          chromiumVersion: checked.chromiumVersion,
+          playwrightVersion: checked.playwrightVersion,
+          checkedAt: new Date().toISOString(),
+          error: checked.error,
+          operation: cloneOperation(this.operation)
+        }
+        this.verifiedSignature = readExecutableSignature(checked.executable)
+        return this.verified
+      } finally {
+        this.verifying = null
+      }
+    })()
+    const current = await this.verifying
+    return { ...current, operation: cloneOperation(this.operation) }
   }
 
   start(kind: BrowserOperationKind): BrowserOperationStatus {
@@ -134,6 +159,7 @@ export class BrowserManager {
   }
 
   private async execute(operation: BrowserOperationStatus, lock: RuntimeLock): Promise<void> {
+    this.verifiedSignature = null
     try {
       if (operation.kind === 'install') await this.install(operation)
       else await this.uninstall(operation)
@@ -164,6 +190,7 @@ export class BrowserManager {
     const checked = await this.verify(this.options.browsersPath)
     if (!checked.launchable) throw new Error(checked.error ?? '浏览器安装后仍无法启动')
     this.verified = verifiedStatus(checked, operation)
+    this.verifiedSignature = readExecutableSignature(checked.executable)
   }
 
   private async uninstall(operation: BrowserOperationStatus): Promise<void> {
@@ -173,6 +200,7 @@ export class BrowserManager {
     const checked = await this.verify(this.options.browsersPath)
     if (checked.installed) throw new Error('浏览器卸载完成，但安装文件仍然存在')
     this.verified = verifiedStatus(checked, operation)
+    this.verifiedSignature = readExecutableSignature(checked.executable)
   }
 
   private updateInstallProgress(
@@ -245,4 +273,14 @@ function verifiedStatus(
 
 function cloneOperation(operation: BrowserOperationStatus | null): BrowserOperationStatus | null {
   return operation ? { ...operation } : null
+}
+
+function readExecutableSignature(executablePath: string): string | null {
+  if (!executablePath) return null
+  try {
+    const stat = statSync(executablePath)
+    return stat.isFile() ? `${executablePath}:${stat.mtimeMs}:${stat.size}` : null
+  } catch {
+    return null
+  }
 }

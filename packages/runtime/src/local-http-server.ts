@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import type { LocalRuntime } from './local-runtime.js'
 import { handleLocalApi } from './local-http-api.js'
 import { createForegroundCrawls } from './local-http-crawls.js'
@@ -35,7 +36,7 @@ export async function startLocalHttpServer(
     void handleRequest(request, response).catch((error: unknown) => {
       console.error('本地 Web 请求处理失败', error)
       if (response.headersSent) {
-        response.end()
+        response.destroy()
         return
       }
       json(response, 500, { error: '本地服务处理请求失败' })
@@ -48,11 +49,20 @@ export async function startLocalHttpServer(
   ): Promise<void> => {
     const port = request.socket.localPort
     const allowed = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`])
-    if (options.devOrigin && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/u.test(options.devOrigin))
-      allowed.add(options.devOrigin)
+    const devOrigin =
+      options.devOrigin && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/u.test(options.devOrigin)
+        ? options.devOrigin
+        : undefined
+    if (devOrigin) allowed.add(devOrigin)
     if (!allowed.has(`http://${request.headers.host}`))
       return json(response, 403, { error: '无效的 Host' })
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    let url: URL
+    try {
+      url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    } catch {
+      response.writeHead(400).end()
+      return
+    }
     if (request.method === 'GET' && url.pathname === '/health') {
       json(response, 200, {
         service: 'loci-local-web',
@@ -61,6 +71,16 @@ export async function startLocalHttpServer(
       return
     }
     if (url.pathname.startsWith('/api/')) {
+      const secFetchSite = Array.isArray(request.headers['sec-fetch-site'])
+        ? request.headers['sec-fetch-site'][0]
+        : request.headers['sec-fetch-site']
+      if (
+        secFetchSite &&
+        secFetchSite !== 'same-origin' &&
+        secFetchSite !== 'none' &&
+        !(devOrigin && request.headers.origin === devOrigin)
+      )
+        return json(response, 403, { error: '拒绝跨站请求' })
       if (
         request.method !== 'GET' &&
         request.headers.origin !== undefined &&
@@ -78,7 +98,7 @@ export async function startLocalHttpServer(
       response.writeHead(405).end()
       return
     }
-    serveAsset(response, url.pathname, options.assetsDir, request.method === 'HEAD')
+    await serveAsset(response, url.pathname, options.assetsDir, request.method === 'HEAD')
   }
 
   await listen(server, options.port ?? 0)
@@ -94,12 +114,12 @@ export async function startLocalHttpServer(
   }
 }
 
-function serveAsset(
+async function serveAsset(
   response: ServerResponse,
   pathname: string,
   assetsDir: string | undefined,
   headOnly: boolean
-): void {
+): Promise<void> {
   if (!assetsDir) {
     const body = fallbackHtml
     response.writeHead(200, {
@@ -109,8 +129,21 @@ function serveAsset(
     response.end(headOnly ? undefined : body)
     return
   }
+  let requested: string
+  try {
+    requested = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1))
+  } catch (error) {
+    if (error instanceof URIError) {
+      response.writeHead(400).end()
+      return
+    }
+    throw error
+  }
+  if (requested.includes('\0')) {
+    response.writeHead(400).end()
+    return
+  }
   const root = resolve(assetsDir)
-  const requested = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1))
   let file = resolve(root, requested)
   if (file !== root && !file.startsWith(`${root}${sep}`)) {
     response.writeHead(404).end()
@@ -129,8 +162,20 @@ function serveAsset(
       ? 'no-cache'
       : 'public, max-age=31536000, immutable'
   })
-  if (headOnly) response.end()
-  else createReadStream(file).pipe(response)
+  if (headOnly) {
+    response.end()
+    return
+  }
+  await pipeline(createReadStream(file), response).catch((error: unknown) => {
+    if (
+      response.destroyed ||
+      (error instanceof Error &&
+        'code' in error &&
+        (error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'ECONNRESET'))
+    )
+      return
+    throw error
+  })
 }
 
 function contentType(path: string): string {
