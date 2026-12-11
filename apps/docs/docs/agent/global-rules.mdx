@@ -4,10 +4,10 @@
 
 ## 写入与检查
 
-`loci setup <client>` 同步全局 Skill 和 Rules。只需规则时使用 `loci setup rules [client]`。此命令会请求确认，非交互运行时传入客户端和 `--yes`。
+`loci setup <client>` 同步全局 Skill 和 Rules。只需规则时使用 `loci setup rules [client]`；这两条同步命令都不会请求覆盖确认，非交互或 `--json` 运行时显式传入客户端即可。
 
 ```bash
-loci setup rules codex --yes
+loci setup rules codex
 loci setup status codex --json
 ```
 
@@ -26,8 +26,8 @@ loci setup status codex --json
 
 规则区块以 `<!-- loci:start -->` 开始、`<!-- loci:end -->` 结束。同步会合并重复的完整区块并保留个人指令。边界残缺、嵌套或逆序时，先修复标记再同步。Cursor 的规则文件需要有效的 MDC frontmatter 和 `alwaysApply: true`。Codex 和 Cursor 检测到受支持的 Context7 配置时，生成的规则会说明何时用它补查。
 
-重新打开 Agent 会话后，可请求它查阅当前项目所用框架的某个 API，并检查回答引用的原文。需要移除该客户端的受管 Skill、规则和可识别的旧版 Loci MCP 条目时执行以下命令。
+重新打开 Agent 会话后，可请求它查阅当前项目所用框架的某个 API，并检查回答引用的原文。需要移除该客户端的受管 Skill、规则和可识别的旧版 Loci MCP 条目时执行以下命令（移除会提示确认，非交互或 `--json` 调用请传 `--yes`）。
 
 ```bash
-loci setup remove codex
+loci setup remove codex --yes
 ```

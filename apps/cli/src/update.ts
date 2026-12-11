@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import {
+  DEFAULT_UPGRADE_COMMAND,
   UPDATE_TIMEOUT_MS,
   checkForCliUpdate,
   isUpdateCheckDue,
@@ -14,7 +16,7 @@ import {
 } from '@loci/runtime'
 
 export { isNewerVersion } from '@loci/shared'
-export { UPDATE_TIMEOUT_MS }
+export { DEFAULT_UPGRADE_COMMAND, UPDATE_TIMEOUT_MS }
 
 export const UPDATE_CHECK_ARGUMENT = '--internal-check-update'
 
@@ -61,12 +63,11 @@ export function startDailyUpdateCheck(
   if (!shouldNotifyUpdate(args, options)) return
   if (!isUpdateCheckDue(options)) return
 
-  const entry = process.argv[1]
-  if (!entry) return
+  const source = fileURLToPath(import.meta.url).endsWith('.ts')
+  const entry = fileURLToPath(new URL(source ? './index.ts' : './index.js', import.meta.url))
+  if (!existsSync(entry)) return
   try {
-    const loader = entry.endsWith('.ts')
-      ? ['--import', createRequire(import.meta.url).resolve('tsx')]
-      : []
+    const loader = source ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []
     const child = spawn(process.execPath, [...loader, entry, UPDATE_CHECK_ARGUMENT], {
       detached: true,
       env: options.cacheDir ? { ...process.env, LOCI_CACHE_DIR: options.cacheDir } : undefined,
@@ -113,7 +114,7 @@ export function formatUpdateMessage(update: CliUpdate): string {
     checkedAt: null,
     checking: false,
     checkFailed: false,
-    upgradeCommand: 'npm install --global @boses/cli@latest'
+    upgradeCommand: DEFAULT_UPGRADE_COMMAND
   })
 }
 

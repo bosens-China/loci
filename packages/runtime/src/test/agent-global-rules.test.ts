@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -247,5 +256,41 @@ describe('Agent 全局规则写入', () => {
       removeAgentGlobalRules('antigravity', { dataDir, homeDir, owner: '测试' })
     ).toThrow()
     expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('悬空符号链接写入目标文件且移除 Cursor 规则时保留符号链接本身', () => {
+    const codexDir = join(homeDir, '.codex')
+    mkdirSync(codexDir, { recursive: true })
+    const codexTarget = join(root, 'dotfiles', 'nested', 'codex-agents.md')
+    const codexIntermediateLink = join(root, 'dotfiles-link.md')
+    const codexLink = join(codexDir, 'AGENTS.md')
+    symlinkSync('dotfiles/nested/codex-agents.md', codexIntermediateLink)
+    symlinkSync('../../dotfiles-link.md', codexLink)
+
+    expect(installAgentGlobalRules('codex', { dataDir, homeDir, owner: '测试' }).changed).toBe(true)
+    expect(lstatSync(codexLink).isSymbolicLink()).toBe(true)
+    expect(lstatSync(codexIntermediateLink).isSymbolicLink()).toBe(true)
+    expect(readFileSync(codexTarget, 'utf8')).toContain(LOCI_INSTRUCTIONS_START)
+
+    const cursorRulesDir = join(homeDir, '.cursor', 'rules')
+    mkdirSync(cursorRulesDir, { recursive: true })
+    const cursorTarget = join(root, 'dotfiles', 'cursor', 'loci.mdc')
+    const cursorLink = join(cursorRulesDir, 'loci.mdc')
+    symlinkSync('../../../dotfiles/cursor/loci.mdc', cursorLink)
+
+    expect(installAgentGlobalRules('cursor', { dataDir, homeDir, owner: '测试' }).changed).toBe(
+      true
+    )
+    expect(lstatSync(cursorLink).isSymbolicLink()).toBe(true)
+    expect(inspectAgentGlobalRules('cursor', { homeDir }).status).toBe('current')
+
+    expect(removeAgentGlobalRules('cursor', { dataDir, homeDir, owner: '测试' }).changed).toBe(true)
+    expect(lstatSync(cursorLink).isSymbolicLink()).toBe(true)
+    expect(existsSync(cursorTarget)).toBe(true)
+    expect(readFileSync(cursorTarget, 'utf8')).not.toContain(LOCI_INSTRUCTIONS_START)
+    expect(inspectAgentGlobalRules('cursor', { homeDir }).status).toBe('missing')
+    expect(installAgentGlobalRules('cursor', { dataDir, homeDir, owner: '测试' }).changed).toBe(
+      true
+    )
   })
 })

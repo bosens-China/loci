@@ -1,9 +1,15 @@
 import type { Command } from 'commander'
-import { jsonOption, output, withRuntime, type OutputOptions } from '../command-runtime.js'
+import {
+  isJsonOutput,
+  jsonOption,
+  output,
+  withRuntime,
+  type OutputOptions
+} from '../command-runtime.js'
 import { confirmWrite } from '../ui.js'
 
 export function registerBrowserCommands(program: Command): void {
-  const browser = program.command('browser').description('管理用于抓取的 Chromium')
+  const browser = jsonOption(program.command('browser').description('管理用于抓取的 Chromium'))
   for (const action of ['status', 'install', 'uninstall'] as const) {
     const command = browser
       .command(action)
@@ -13,9 +19,11 @@ export function registerBrowserCommands(program: Command): void {
         ]
       )
     if (action === 'uninstall') command.option('--yes', '跳过确认')
-    else jsonOption(command)
-    command.action(async (opts: OutputOptions & { yes?: boolean }) => {
-      if (action === 'uninstall') await confirmWrite('删除受管 Chromium？', opts.yes)
+    jsonOption(command)
+    command.action(async (opts: OutputOptions & { yes?: boolean }, cmd: Command) => {
+      if (action === 'uninstall') {
+        await confirmWrite('删除受管 Chromium？', opts.yes, isJsonOutput(cmd))
+      }
       const status = await withRuntime(async (r) => {
         if (action === 'status') return r.browserManager.getStatus()
         const off = r.browserManager.subscribe((op) => process.stderr.write(`${op.message}\n`))
@@ -28,7 +36,7 @@ export function registerBrowserCommands(program: Command): void {
       const { installed, launchable, executablePath, chromiumVersion, playwrightVersion, error } =
         status
       if (action === 'status' && !launchable) process.exitCode = 3
-      output(opts, {
+      output(cmd, {
         installed,
         launchable,
         executablePath,

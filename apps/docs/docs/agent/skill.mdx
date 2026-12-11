@@ -16,20 +16,20 @@ loci skills list --json
 用 `--project <path>` 指定项目，用 `--global` 选择用户级目录，两者互斥。可选 `--agent` 值为 `universal`、`codex`、`cursor`、`claude-code`、`vscode`、`antigravity`、`pi` 和 `all`。`all` 会合并相同的目标目录。
 
 ```bash
-loci skills add --agent cursor --project ./ --yes
+loci skills add --agent cursor --project ./
 loci skills list --agent cursor --project ./ --json
-loci skills add --agent codex --global --yes
+loci skills add --agent codex --global
 ```
 
 Pi 的项目级 Skill 安装到 `.pi/skills/`，Pi 信任该项目后才会加载。全局 Skill 安装到 Pi 配置目录的 `skills/`，默认是 `~/.pi/agent/skills/`。Pi 也能读取 `universal` 的 `.agents/skills/`。卸载 Pi 专用安装会保留通用 Skill。 [Pi 技能文档](https://docs.pi.dev/latest/skills#add-it-to-pi)
 
 ## 移除与清理
 
-`remove` 接受可选名称，默认 `use-loci`。`clear` 清理所选范围内受管的安装。写操作会提示确认，非交互调用需要 `--yes`。
+`remove` 接受可选名称，默认 `use-loci`。`clear` 清理所选范围内受管的安装。`add` 直接安装或更新受管 Skill，无需交互确认；`remove` 和 `clear` 会提示确认，非交互或 `--json` 调用需要 `--yes`。
 
 ```bash
-loci skills remove use-loci --agent cursor --project ./
-loci skills clear --agent all --global
+loci skills remove use-loci --agent cursor --project ./ --yes
+loci skills clear --agent all --global --yes
 ```
 
 Loci 用本地安装记录与目录中的 `.loci-skill.json` 核对所有权。`loci setup <client>` 可备份占用目标的旧 Skill 并同步全局 Rules。全局接入升级见 [接入 Agent](/agent/overview#升级旧接入)。

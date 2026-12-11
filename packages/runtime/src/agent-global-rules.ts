@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import {
@@ -132,8 +132,15 @@ export function removeAgentGlobalRules(
     if (client === 'cursor') assertCursorRulesFile(current)
     const next = removeLociAgentInstructions(current)
     if (next.removed) {
-      if (client === 'cursor' && isEmptyCursorRulesFile(next.content)) unlinkSync(path)
-      else writeFileAtomically(path, next.content)
+      if (
+        client === 'cursor' &&
+        isEmptyCursorRulesFile(next.content) &&
+        !lstatSync(path).isSymbolicLink()
+      ) {
+        unlinkSync(path)
+      } else {
+        writeFileAtomically(path, next.content)
+      }
     }
     return {
       client,
@@ -190,7 +197,7 @@ export function resolveAgentGlobalRulesPath(
   if (client === 'pi') return resolvePiRulesPath(homeDir)
   if (client === 'codex') {
     const overridePath = resolve(homeDir, '.codex', 'AGENTS.override.md')
-    if (existsSync(overridePath)) return overridePath
+    if (lstatSync(overridePath, { throwIfNoEntry: false })) return overridePath
   }
   const configured = getAgentClientDefinition(client).globalRulesPath
   if (!configured.startsWith('~/')) throw new Error('Agent 全局规则路径无效')

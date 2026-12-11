@@ -1,7 +1,13 @@
 import { Option, type Command } from 'commander'
 import { SkillManager } from '@loci/runtime'
 import { SKILL_AGENTS, type SkillAgent } from '@loci/shared'
-import { jsonOption, output, withRuntime, type OutputOptions } from '../command-runtime.js'
+import {
+  isJsonOutput,
+  jsonOption,
+  output,
+  withRuntime,
+  type OutputOptions
+} from '../command-runtime.js'
 import { confirmWrite } from '../ui.js'
 import { CLI_VERSION } from '../update.js'
 import { resolveCliSkillResourceDir } from '../skill-resources.js'
@@ -22,11 +28,12 @@ function scoped(command: Command): Command {
 }
 
 export function registerSkillsCommands(program: Command): void {
-  const skills = program.command('skills').description('管理项目或全局 use-loci Skill')
+  const skills = jsonOption(program.command('skills').description('管理项目或全局 use-loci Skill'))
   async function run(
     action: 'list' | 'add' | 'remove' | 'clear',
     name: string | undefined,
-    opts: Options
+    opts: Options,
+    command: Command
   ) {
     const input = {
       agent: opts.agent,
@@ -52,10 +59,13 @@ export function registerSkillsCommands(program: Command): void {
             targetPath,
             status
           }))
-      await confirmWrite(
-        `${action} use-loci (${input.agent}, ${input.project ?? '全局'})？`,
-        opts.yes
-      )
+      if (action !== 'add') {
+        await confirmWrite(
+          `${action} use-loci (${input.agent}, ${input.project ?? '全局'})？`,
+          opts.yes,
+          isJsonOutput(command)
+        )
+      }
       if (action === 'clear') {
         const summary = await manager.clear(input)
         if (summary.failures.length) process.exitCode = 1
@@ -63,18 +73,20 @@ export function registerSkillsCommands(program: Command): void {
       }
       return manager[action](input)
     })
-    output(opts, result)
+    output(command, result)
   }
-  scoped(skills.command('list').description('查看安装记录')).action((opts: Options) =>
-    run('list', undefined, opts)
+  scoped(skills.command('list').description('查看安装记录')).action(
+    (opts: Options, command: Command) => run('list', undefined, opts, command)
   )
   scoped(skills.command('clear').description('清空指定范围的 Skill'))
     .option('--yes', '跳过确认')
-    .action((opts: Options) => run('clear', undefined, opts))
+    .action((opts: Options, command: Command) => run('clear', undefined, opts, command))
   for (const action of ['add', 'remove'] as const)
     scoped(
       skills.command(`${action} [name]`).description(action === 'add' ? '安装 Skill' : '移除 Skill')
     )
       .option('--yes', '跳过确认')
-      .action((name: string | undefined, opts: Options) => run(action, name, opts))
+      .action((name: string | undefined, opts: Options, command: Command) =>
+        run(action, name, opts, command)
+      )
 }

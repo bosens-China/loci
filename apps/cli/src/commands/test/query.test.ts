@@ -104,6 +104,9 @@ it('文档和小节 CRUD 更新 FTS、保留操作幂等，并约束删除范围
     'en'
   )
   const ref = doc.id.slice(0, 8)
+  await expect(cli.json('doc', 'update', 'nonexistent-doc', '--content', 'x')).rejects.not.toThrow(
+    '--yes'
+  )
   await expect(cli.json('doc', 'update', ref, '--content', 'discarded')).rejects.toThrow('--yes')
   expect(
     await cli.json(
@@ -172,11 +175,38 @@ it('文档和小节 CRUD 更新 FTS、保留操作幂等，并约束删除范围
     String(read[0]!.nextOffset)
   )
   expect(read[0]!.content + tail).toContain('needle')
+  await expect(cli.json('doc', 'section', ref, '--action', 'delete')).rejects.toThrow('--section')
+  await expect(
+    cli.json(
+      'doc',
+      'section',
+      ref,
+      '--action',
+      'update',
+      '--section',
+      `${doc.id}:section:99`,
+      '--content',
+      'x'
+    )
+  ).rejects.toThrow('小节不存在或与文档不匹配')
   await expect(
     cli.json('doc', 'section', ref, '--action', 'delete', '--section', sectionId)
   ).rejects.toThrow('--yes')
   expect(await cli.json('search', 'needle')).toMatchObject({ total: 1 })
-  await cli.json('doc', 'section', ref, '--action', 'delete', '--section', sectionId, '--yes')
+  const deleteSectionArgs = [
+    'doc',
+    'section',
+    ref,
+    '--action',
+    'delete',
+    '--section',
+    sectionId,
+    '--operation-id',
+    'del-one',
+    '--yes'
+  ]
+  await cli.json(...deleteSectionArgs)
+  await cli.json(...deleteSectionArgs)
   expect(await cli.json('search', 'needle')).toMatchObject({ total: 0 })
   await expect(cli.json('delete', 'Alpha', '--doc', '/guide')).rejects.toThrow('--yes')
   expect(await cli.json('delete', 'Alpha', '--doc', ref, '/guide', '--yes')).toMatchObject({

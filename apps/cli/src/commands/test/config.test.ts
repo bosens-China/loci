@@ -28,9 +28,17 @@ it('本地配置与域名覆盖经 runtime 校验且可恢复继承', async () =
   })
   await expect(cli.json('config', 'set', 'http-concurrency', '1000')).rejects.toThrow()
   expect(await cli.json('config')).toMatchObject({ httpConcurrency: 4 })
+  const parentConfigJson = await cli.text('config', '--json', 'list')
+  expect(parentConfigJson.trim().split('\n')).toHaveLength(1)
+  expect(JSON.parse(parentConfigJson)).toMatchObject({ httpConcurrency: 4 })
   await cli.json('config', 'domain', 'set', 'DOCS.TEST', '--http-concurrency', '2')
   await cli.json('config', 'domain', 'set', 'docs.test', '--browser-concurrency', '3')
   expect(await cli.json('config', 'domain', 'list')).toMatchObject([
+    { hostname: 'docs.test', httpConcurrency: 2, browserConcurrency: 3 }
+  ])
+  const parentDomainJson = await cli.text('config', '--json', 'domain', 'list')
+  expect(parentDomainJson.trim().split('\n')).toHaveLength(1)
+  expect(JSON.parse(parentDomainJson)).toMatchObject([
     { hostname: 'docs.test', httpConcurrency: 2, browserConcurrency: 3 }
   ])
   expect(

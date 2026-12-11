@@ -133,7 +133,12 @@ function removeTomlEntry(current: string): string | undefined {
     ...(end === -1 ? [] : lines.slice(end))
   ].join('')
   delete servers.loci
-  const nextConfig = parseToml(next)
+  let nextConfig: Record<string, unknown>
+  try {
+    nextConfig = parseToml(next)
+  } catch {
+    throw new LegacyMcpConflict('请在客户端中移除旧版 loci MCP 条目')
+  }
   if (!Object.keys(servers).length && nextConfig.mcp_servers === undefined) {
     delete config.mcp_servers
   }

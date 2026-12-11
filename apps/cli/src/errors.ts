@@ -10,7 +10,7 @@ export class CliError extends Error {
 
 export class CliCanceledError extends CliError {
   constructor() {
-    super('操作已取消', 0)
+    super('操作已取消', 130)
     this.name = 'CliCanceledError'
   }
 }

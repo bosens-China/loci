@@ -27,7 +27,7 @@
     "lint": "eslint --cache .",
     "check:release-versions": "node --experimental-strip-types scripts/check-release-versions.mts",
     "test": "vitest run scripts/test && pnpm --filter @loci/core test && pnpm --filter @loci/shared test && pnpm --filter @loci/runtime test && pnpm --filter @boses/cli test && pnpm --filter @loci/web test",
-    "test:watch": "pnpm --parallel --filter @loci/core --filter @loci/shared --filter @boses/cli --filter @loci/web test:watch",
+    "test:watch": "pnpm --parallel --filter @loci/core --filter @loci/shared --filter @loci/runtime --filter @boses/cli --filter @loci/web test:watch",
     "typecheck": "tsc --noEmit -p tsconfig.scripts.json && pnpm -r typecheck",
     "cli:build": "pnpm --filter @boses/cli build",
     "cli:test": "pnpm --filter @boses/cli test",

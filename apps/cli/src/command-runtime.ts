@@ -7,6 +7,15 @@ export interface OutputOptions {
   json?: boolean
 }
 
+export type OutputTarget = OutputOptions | Pick<Command, 'optsWithGlobals'>
+
+/** 兼容子命令局部选项与父级继承的全局选项（如 loci category --json list）。 */
+export function isJsonOutput(target: OutputTarget): boolean {
+  return 'optsWithGlobals' in target
+    ? Boolean(target.optsWithGlobals<OutputOptions>().json)
+    : Boolean(target.json)
+}
+
 /** 每条命令只有一个结果输出点，运行时及信号订阅随命令结束释放。 */
 export async function withRuntime<T>(
   action: (runtime: CliRuntime) => T | Promise<T>,
@@ -34,8 +43,8 @@ export async function withRuntime<T>(
   }
 }
 
-export function output<T>(options: OutputOptions, value: T, text?: (value: T) => string): void {
-  const body = options.json
+export function output<T>(options: OutputTarget, value: T, text?: (value: T) => string): void {
+  const body = isJsonOutput(options)
     ? JSON.stringify(value)
     : text
       ? text(value)

@@ -5,7 +5,8 @@ import {
   LOCI_CONTEXT7_COMPATIBILITY,
   LOCI_INSTRUCTIONS_END,
   LOCI_INSTRUCTIONS_START,
-  mergeLociAgentInstructions
+  mergeLociAgentInstructions,
+  removeLociAgentInstructions
 } from '../agent-instructions.js'
 
 describe('Loci Agent 全局规则区块', () => {
@@ -168,5 +169,74 @@ describe('Loci Agent 全局规则区块', () => {
     expect(() =>
       mergeLociAgentInstructions(`${LOCI_INSTRUCTIONS_END}\n${LOCI_INSTRUCTIONS_START}`)
     ).toThrow()
+  })
+
+  it('移除受管区块时只收敛接缝处多余空行并保留原换行符与用户空行', () => {
+    const crlfMiddle = [
+      '',
+      '# 前置规则一',
+      '',
+      '',
+      '# 前置规则二',
+      '',
+      LOCI_INSTRUCTIONS_START,
+      '受管内容',
+      LOCI_INSTRUCTIONS_END,
+      '',
+      '# 后置规则一',
+      '',
+      '',
+      '# 后置规则二',
+      ''
+    ].join('\r\n')
+
+    expect(removeLociAgentInstructions(crlfMiddle)).toEqual({
+      removed: true,
+      content: [
+        '',
+        '# 前置规则一',
+        '',
+        '',
+        '# 前置规则二',
+        '',
+        '# 后置规则一',
+        '',
+        '',
+        '# 后置规则二',
+        ''
+      ].join('\r\n')
+    })
+
+    const crlfTop = [
+      LOCI_INSTRUCTIONS_START,
+      '受管内容',
+      LOCI_INSTRUCTIONS_END,
+      '',
+      '# 用户规则',
+      '',
+      ''
+    ].join('\r\n')
+    expect(removeLociAgentInstructions(crlfTop)).toEqual({
+      removed: true,
+      content: ['# 用户规则', '', ''].join('\r\n')
+    })
+
+    const lfTail = [
+      '',
+      '',
+      '# 用户规则一',
+      '',
+      '',
+      '# 用户规则二',
+      '',
+      LOCI_INSTRUCTIONS_START,
+      '受管内容',
+      LOCI_INSTRUCTIONS_END,
+      ''
+    ].join('\n')
+    expect(removeLociAgentInstructions(lfTail)).toEqual({
+      removed: true,
+      content: ['', '', '# 用户规则一', '', '', '# 用户规则二', ''].join('\n')
+    })
   })
 })

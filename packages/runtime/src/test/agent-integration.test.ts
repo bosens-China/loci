@@ -268,4 +268,45 @@ describe('Agent 全局接入服务', () => {
     })
     close()
   })
+
+  it('多行 Codex 旧版 MCP 配置提示手动移除而非误报格式损坏', async () => {
+    const { root, service, close } = setup()
+    try {
+      const codexDir = join(root, 'home', '.codex')
+      const config = join(codexDir, 'config.toml')
+      mkdirSync(codexDir, { recursive: true })
+      const multilineToml = [
+        '[mcp_servers.loci]',
+        'command = "loci"',
+        'args = [',
+        '  "mcp",',
+        '  "stdio"',
+        ']',
+        '',
+        '[mcp_servers.keep]',
+        'command = "keep"',
+        ''
+      ].join('\n')
+      writeFileSync(config, multilineToml, 'utf8')
+
+      const inspected = service.inspect('codex')
+      expect(inspected.components).toContainEqual({
+        component: 'legacy-mcp',
+        status: 'conflict',
+        path: config,
+        message: '请在客户端中移除旧版 loci MCP 条目'
+      })
+
+      const result = await service.setup('codex')
+      expect(result.status.components).toContainEqual({
+        component: 'legacy-mcp',
+        status: 'conflict',
+        path: config,
+        message: '请在客户端中移除旧版 loci MCP 条目'
+      })
+      expect(readFileSync(config, 'utf8')).toBe(multilineToml)
+    } finally {
+      close()
+    }
+  })
 })

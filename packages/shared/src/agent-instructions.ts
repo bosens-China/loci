@@ -112,19 +112,20 @@ export function hasLociAgentInstructions(content: string): boolean {
   return findLociRanges(content).length > 0
 }
 
-/** 只移除 Loci 受管区块，保留同一文件中的其他用户规则。 */
+/** 只移除 Loci 受管区块并清理接缝处多余空行，保留换行风格与其他用户规则。 */
 export function removeLociAgentInstructions(content: string): {
   content: string
   removed: boolean
 } {
   const ranges = findLociRanges(content)
   if (!ranges.length) return { content, removed: false }
-  const next = ranges
-    .reduceRight((text, range) => replaceRange(text, range, ''), content)
-    .replace(/^(?:\r?\n){2,}/, '')
-    .replace(/(?:\r?\n){3,}/g, '\n\n')
+  const newline = content.includes('\r\n') ? '\r\n' : '\n'
+  const next = ranges.reduceRight(
+    (text, range) => removeManagedRange(text, range, newline),
+    content
+  )
   return {
-    content: next.trim() ? `${next.trimEnd()}\n` : '',
+    content: next.trim() ? next : '',
     removed: true
   }
 }
@@ -208,6 +209,24 @@ function maskRange(content: string, range: ManagedRange): string {
 
 function replaceRange(content: string, range: ManagedRange, replacement: string): string {
   return `${content.slice(0, range.start)}${replacement}${content.slice(range.end)}`
+}
+
+function removeManagedRange(content: string, range: ManagedRange, newline: string): string {
+  const before = content.slice(0, range.start)
+  const afterBody = content.slice(range.end).replace(/^\r?\n/, '')
+  if (!before && !afterBody) return ''
+  if (!before) return afterBody.replace(/^(?:\r?\n)+/, '')
+  if (!afterBody || /^(?:\r?\n)+$/.test(afterBody)) {
+    return /^(?:\r?\n)+$/.test(before) ? '' : before.replace(/(?:\r?\n){2,}$/, newline)
+  }
+  const beforeTrimmed = before.replace(/(?:\r?\n)+$/, '')
+  if (!beforeTrimmed) return afterBody.replace(/^(?:\r?\n)+/, '')
+  const trailingNewlines = before.slice(beforeTrimmed.length).match(/\r?\n/g)?.length ?? 0
+  const afterTrimmed = afterBody.replace(/^(?:\r?\n)+/, '')
+  const leadingNewlines =
+    afterBody.slice(0, afterBody.length - afterTrimmed.length).match(/\r?\n/g)?.length ?? 0
+  const seamNewlines = Math.min(2, trailingNewlines + leadingNewlines)
+  return `${beforeTrimmed}${newline.repeat(seamNewlines)}${afterTrimmed}`
 }
 
 function mergeManagedBlock(content: string, block: string, newline: string): string {
