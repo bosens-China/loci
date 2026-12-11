@@ -16,6 +16,7 @@ import { App, Button, Empty, Input, Select, Skeleton, Space, Tag, Tree, Typograp
 import { deleteLibraryDocuments, getLibraryTree, readDocuments } from '@/api/documents'
 import { syncLibrary } from '@/api/libraries'
 import { useRawLayout } from '@/components/shell/ShellLayoutContext'
+import { invalidateLibraryDocumentQueries } from './document-edit-form'
 import { useLibraryDocument } from './use-library-document'
 import { DocumentEditModal } from './DocumentEditModal'
 import { DocumentReaderPanel } from './DocumentReaderPanel'
@@ -32,6 +33,8 @@ export interface LibraryBrowserWorkspaceProps {
   title: string
   category?: string
   version?: string
+  readOnly?: boolean
+  isCrawling?: boolean
   versionOptions?: LibrarySummary[]
   fileId?: string
   onSelectFile: (libraryId: string, fileId: string) => void
@@ -62,7 +65,6 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
   })
 
   const singleDocQuery = useLibraryDocument(props.libraryId, props.fileId, props.onForgetFile)
-
   const treeNodes = useMemo(() => treeQuery.data ?? [], [treeQuery.data])
 
   // 将选中节点 key 解析为合法 read 目标（剔除 folder: 内部键，提取可读叶子 ID）
@@ -76,20 +78,16 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
   // 读取多选文档预览内容
   const multiDocsQuery = useQuery({
     queryKey: ['library-multi-files', props.libraryId, readTargets],
-    queryFn: async () => {
-      return readDocuments({
-        libraryId: props.libraryId,
-        targets: readTargets
-      })
-    },
+    queryFn: () => readDocuments({ libraryId: props.libraryId, targets: readTargets }),
     enabled: isMultiReading
   })
 
-  // 快捷全量同步
+  // 快捷全量同步：启动后台抓取后刷新抓取状态以进入高频轮询，待任务收口自动失效目录树与正文
   const syncMutation = useMutation({
     mutationFn: () => syncLibrary(props.libraryId),
     onSuccess: () => {
-      void treeQuery.refetch()
+      void client.invalidateQueries({ queryKey: ['library-crawl-statuses'] })
+      void client.invalidateQueries({ queryKey: ['libraries'] })
       void message.success('已触发更新抓取')
     },
     onError: (err: Error) => void message.error(err.message)
@@ -100,8 +98,10 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
     mutationFn: (targetId: string) => deleteLibraryDocuments(props.libraryId, targetId),
     onSuccess: (_, targetId) => {
       props.onForgetFile(props.libraryId, targetId)
-      void client.invalidateQueries({ queryKey: ['library-tree', props.libraryId] })
+      setCheckedKeys((prev) => prev.filter((key) => String(key) !== targetId))
+      invalidateLibraryDocumentQueries(client, props.libraryId)
       client.removeQueries({ queryKey: ['library-file', props.libraryId, targetId] })
+      client.removeQueries({ queryKey: ['document-detail', targetId] })
       void message.success('文档已删除')
     },
     onError: (err: Error) => void message.error(err.message)
@@ -112,10 +112,10 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
     expansion?.nodes === treeNodes ? expansion.keys : libraryFolderKeys(treeNodes)
   const setExpandedKeys = (keys: React.Key[]): void => setExpansion({ nodes: treeNodes, keys })
 
-  // 将 UrlTreeNode 映射为 Ant Tree DataNode
-  const treeData = useMemo(() => {
-    return convertToTreeData(treeNodes, queries.length > 0)
-  }, [treeNodes, queries.length])
+  const treeData = useMemo(
+    () => convertToTreeData(treeNodes, queries.length > 0),
+    [treeNodes, queries.length]
+  )
 
   const exitMultiSelect = (): void => {
     setMultiSelectMode(false)
@@ -179,26 +179,40 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
                 </Tag>
               )
             )}
+            {props.readOnly && (
+              <Tag variant="filled" className="m-0!">
+                只读快照
+              </Tag>
+            )}
           </div>
         </div>
 
         <Space size={8}>
-          <Button icon={<FileAddOutlined />} type="primary" onClick={() => setEditingDoc('new')}>
-            新建文档
-          </Button>
-          <Button
-            icon={<SyncOutlined />}
-            loading={syncMutation.isPending}
-            onClick={() => syncMutation.mutate()}
-          >
-            重新抓取
-          </Button>
+          {!props.readOnly && (
+            <>
+              <Button
+                icon={<FileAddOutlined />}
+                type="primary"
+                onClick={() => setEditingDoc('new')}
+              >
+                新建文档
+              </Button>
+              <Button
+                icon={<SyncOutlined />}
+                loading={syncMutation.isPending || props.isCrawling}
+                onClick={() => syncMutation.mutate()}
+              >
+                重新抓取
+              </Button>
+            </>
+          )}
           <Button
             icon={<ReloadOutlined />}
             aria-label="刷新目录与正文"
             onClick={() => {
               void treeQuery.refetch()
-              if (props.fileId) void singleDocQuery.refetch()
+              if (isMultiReading) void multiDocsQuery.refetch()
+              else if (props.fileId) void singleDocQuery.refetch()
             }}
           />
         </Space>
@@ -208,7 +222,6 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* 左侧目录树导航面板 */}
         <aside className="flex h-full w-80 shrink-0 flex-col overflow-hidden border-r border-[var(--ant-color-border-secondary)] bg-[var(--ant-color-bg-container)]">
-          {/* 搜索与展开工具 */}
           <div className="space-y-2 border-b border-[var(--ant-color-split)] p-3">
             <Input.Search
               placeholder="搜索文档，可用完整问题"
@@ -257,7 +270,6 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
             </div>
           </div>
 
-          {/* 目录树列表：区分首次加载、加载失败、空数据与正常目录 */}
           <div className="flex-1 overflow-y-auto p-2">
             {treeQuery.isLoading ? (
               <div className="p-2">
@@ -310,51 +322,56 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
                 null) as Error | null
             }
             onRetry={() => {
-              if (isMultiReading) {
-                void multiDocsQuery.refetch()
-              } else {
-                void singleDocQuery.refetch()
-              }
+              if (isMultiReading) void multiDocsQuery.refetch()
+              else void singleDocQuery.refetch()
             }}
             onExitMultiSelect={isMultiReading ? exitMultiSelect : undefined}
-            onEditDoc={() => singleDocQuery.data && setEditingDoc(singleDocQuery.data)}
-            onManageSections={() => singleDocQuery.data && setSectionsDoc(singleDocQuery.data)}
-            onDeleteDoc={(id) => deleteDocMutation.mutateAsync(id)}
+            onEditDoc={
+              props.readOnly
+                ? undefined
+                : () => singleDocQuery.data && setEditingDoc(singleDocQuery.data)
+            }
+            onManageSections={
+              props.readOnly
+                ? undefined
+                : () => singleDocQuery.data && setSectionsDoc(singleDocQuery.data)
+            }
+            onDeleteDoc={props.readOnly ? undefined : (id) => deleteDocMutation.mutateAsync(id)}
             isDeletingDoc={deleteDocMutation.isPending}
           />
         </main>
       </div>
 
-      {/* 新建/编辑整篇文档弹窗 */}
-      <DocumentEditModal
-        libraryId={props.libraryId}
-        editingDoc={editingDoc}
-        onClose={() => setEditingDoc(null)}
-        onSuccess={(saved) => props.onSelectFile(saved.sourceId, saved.id)}
-      />
-
-      {/* 文档小节管理弹窗 */}
-      <DocumentSectionsModal
-        docId={sectionsDoc?.id ?? null}
-        libraryId={props.libraryId}
-        title={sectionsDoc?.title ?? ''}
-        open={Boolean(sectionsDoc)}
-        onClose={() => setSectionsDoc(null)}
-        onDocumentUpdated={() => {
-          void singleDocQuery.refetch()
-        }}
-      />
+      {!props.readOnly && (
+        <>
+          <DocumentEditModal
+            libraryId={props.libraryId}
+            editingDoc={editingDoc}
+            onClose={() => setEditingDoc(null)}
+            onSuccess={(saved) => props.onSelectFile(saved.sourceId, saved.id)}
+          />
+          <DocumentSectionsModal
+            docId={sectionsDoc?.id ?? null}
+            libraryId={props.libraryId}
+            title={sectionsDoc?.title ?? ''}
+            open={Boolean(sectionsDoc)}
+            onClose={() => setSectionsDoc(null)}
+            onDocumentUpdated={() => void singleDocQuery.refetch()}
+          />
+        </>
+      )}
     </div>
   )
 }
 
 function convertToTreeData(nodes: UrlTreeNode[], isFiltering: boolean): DataNode[] {
-  return nodes.map((node) => {
-    const isLeaf = node.readable
-    const titleNode = (
+  return nodes.map((node) => ({
+    key: node.id,
+    isLeaf: node.readable,
+    title: (
       <div className="flex w-full items-center justify-between gap-1 pr-1">
         <span className="flex-1 truncate">{node.title || node.path || node.id}</span>
-        {!isLeaf && (
+        {!node.readable && (
           <span className="ml-1 shrink-0 text-xs text-[var(--ant-color-text-tertiary)] tabular-nums">
             {isFiltering && node.matchedCount !== undefined
               ? `${node.matchedCount}/${node.totalCount}`
@@ -362,21 +379,15 @@ function convertToTreeData(nodes: UrlTreeNode[], isFiltering: boolean): DataNode
           </span>
         )}
       </div>
-    )
-
-    return {
-      key: node.id,
-      title: titleNode,
-      isLeaf,
-      icon: ({ expanded }: { expanded?: boolean }) => {
-        if (isLeaf) return <FileTextOutlined className="text-[var(--ant-color-primary)]" />
-        return expanded ? (
-          <FolderOpenOutlined className="text-[var(--ant-color-warning)]" />
-        ) : (
-          <FolderOutlined className="text-[var(--ant-color-warning)]" />
-        )
-      },
-      children: node.children ? convertToTreeData(node.children, isFiltering) : undefined
-    } satisfies DataNode
-  })
+    ),
+    icon: ({ expanded }: { expanded?: boolean }) =>
+      node.readable ? (
+        <FileTextOutlined className="text-[var(--ant-color-primary)]" />
+      ) : expanded ? (
+        <FolderOpenOutlined className="text-[var(--ant-color-warning)]" />
+      ) : (
+        <FolderOutlined className="text-[var(--ant-color-warning)]" />
+      ),
+    children: node.children ? convertToTreeData(node.children, isFiltering) : undefined
+  }))
 }

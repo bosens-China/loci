@@ -1,3 +1,4 @@
+import type { DocumentReadResult } from '@loci/shared'
 import { defaultUrlTransform } from 'react-markdown'
 
 /** 先复用渲染器的协议校验，再按来源解析；不允许相对地址落到本机控制台。 */
@@ -15,6 +16,31 @@ export function resolveReaderUrl(value: string, sourceUrl: string, anchorPrefix 
 /** 自定义锚点属于 Markdown 语法，不作为目录标题展示。 */
 export function readerTitle(value: string): string {
   return value.replace(/\s+\{#[\w-]+\}\s*$/u, '')
+}
+
+/** 判断多选阅读返回的单篇预览切片是否发生截断。 */
+export function isReaderPreviewTruncated(
+  doc: Pick<DocumentReadResult, 'truncated' | 'nextOffset'>
+): boolean {
+  return Boolean(doc.truncated || doc.nextOffset !== undefined)
+}
+
+/** 生成多文档合并复制用的 Markdown，保留每篇来源 URL 并为截断预览追加显式标记。 */
+export function buildCombinedReaderMarkdown(documents: readonly DocumentReadResult[]): {
+  markdown: string
+  hasTruncated: boolean
+} {
+  let hasTruncated = false
+  const markdown = documents
+    .map((d) => {
+      const truncated = isReaderPreviewTruncated(d)
+      if (truncated) hasTruncated = true
+      const meta = [`*路径: ${d.path}*`, ...(d.url ? [`URL: ${d.url}`] : [])].join('\n')
+      const marker = truncated ? '\n\n> [预览已截断：单篇阅读可查看及复制完整正文]' : ''
+      return `# ${d.title}\n\n${meta}\n\n${d.content}${marker}`
+    })
+    .join('\n\n---\n\n')
+  return { markdown, hasTruncated }
 }
 
 interface MarkdownNode {

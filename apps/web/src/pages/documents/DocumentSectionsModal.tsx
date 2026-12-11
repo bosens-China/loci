@@ -26,10 +26,14 @@ import {
 import type { DocumentSectionDetail, EditDocumentSectionInput } from '@loci/shared'
 import { ApiError } from '@/api/client'
 import { editDocumentSection, listDocumentSections } from '@/api/documents'
+import { invalidateLibraryDocumentQueries } from './document-edit-form'
 import {
   createSectionAddInput,
   createSectionDeleteInput,
-  createSectionUpdateInput
+  createSectionUpdateInput,
+  formatSectionLevelLabel,
+  resolveNextSectionPreview,
+  type SectionPreviewState
 } from './document-sections-form'
 
 export interface DocumentSectionsModalProps {
@@ -41,6 +45,12 @@ export interface DocumentSectionsModalProps {
   onDocumentUpdated?: () => void
 }
 
+interface SectionFormValues {
+  heading?: string
+  level?: number | null
+  content?: string
+}
+
 /** 文档小节 CRUD 管理弹窗：查看、新增、编辑与删除 Markdown 小节。 */
 export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.JSX.Element {
   const { docId, libraryId, title, open, onClose, onDocumentUpdated } = props
@@ -48,8 +58,8 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
   const client = useQueryClient()
 
   const [editingSection, setEditingSection] = useState<DocumentSectionDetail | 'new' | null>(null)
-  const [previewContent, setPreviewContent] = useState<string | null>(null)
-  const [form] = Form.useForm<{ heading: string; level: number; content: string }>()
+  const [previewSection, setPreviewSection] = useState<SectionPreviewState | null>(null)
+  const [form] = Form.useForm<SectionFormValues>()
 
   // 直接获取全量小节列表，每个小节包含纯正文 body 及 updatedAt 版本号
   const sectionsQuery = useQuery({
@@ -58,15 +68,35 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
     enabled: Boolean(docId && open)
   })
 
+  const refreshSections = async (): Promise<DocumentSectionDetail[]> => {
+    const result = await sectionsQuery.refetch()
+    const next = result.data ?? []
+    setPreviewSection((prev) => {
+      if (!prev) return null
+      const matched = next.find((item) => item.id === prev.id)
+      return matched ? { id: matched.id, body: matched.body } : null
+    })
+    return next
+  }
+
   const editMutation = useMutation({
     mutationFn: async (input: EditDocumentSectionInput) => {
       if (!docId) throw new Error('缺少文档 ID')
       return editDocumentSection(docId, input)
     },
-    onSuccess: () => {
-      void sectionsQuery.refetch()
-      void client.invalidateQueries({ queryKey: ['library-file', libraryId, docId] })
-      void client.invalidateQueries({ queryKey: ['document-detail', docId] })
+    onSuccess: async (_saved, variables) => {
+      const previousSections = sectionsQuery.data ?? []
+      const result = await sectionsQuery.refetch()
+      setPreviewSection((prev) =>
+        resolveNextSectionPreview(
+          prev,
+          variables.action,
+          variables.sectionId,
+          previousSections,
+          result.data ?? []
+        )
+      )
+      invalidateLibraryDocumentQueries(client, libraryId, docId)
       onDocumentUpdated?.()
       setEditingSection(null)
       void message.success('小节变更已保存')
@@ -77,7 +107,7 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
         (error as { status?: number }).status === 409
       ) {
         void message.error('小节或文档已被其他进程修改，产生版本冲突。请刷新后重新编辑。')
-        void sectionsQuery.refetch()
+        void refreshSections()
       } else {
         void message.error(error.message)
       }
@@ -93,39 +123,61 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
   // 直接使用小节自身提供的纯正文 body，不经过 /api/read，防止截断且避免重复标题
   const handleOpenEdit = (section: DocumentSectionDetail): void => {
     setEditingSection(section)
-    form.setFieldsValue({
-      heading: section.title,
-      level: section.level,
-      content: section.body
-    })
+    form.resetFields()
+    if (section.level === 0) {
+      form.setFieldsValue({ content: section.body })
+    } else {
+      form.setFieldsValue({
+        heading: section.title,
+        level: section.level,
+        content: section.body
+      })
+    }
   }
 
   const handlePreview = (section: DocumentSectionDetail): void => {
-    setPreviewContent(section.body)
+    setPreviewSection({ id: section.id, body: section.body })
   }
 
   const sections = sectionsQuery.data ?? []
   const isSaveDisabled = sectionsQuery.isLoading || sectionsQuery.isError
+  const isPreambleEditing =
+    editingSection !== null && editingSection !== 'new' && editingSection.level === 0
 
   const handleSave = async (): Promise<void> => {
     try {
       const values = await form.validateFields()
       if (editingSection === 'new') {
         const latestUpdatedAt = sections[0]?.updatedAt
-        editMutation.mutate(createSectionAddInput(values, latestUpdatedAt))
+        editMutation.mutate(
+          createSectionAddInput(
+            {
+              heading: values.heading ?? '',
+              level: values.level,
+              content: values.content ?? ''
+            },
+            latestUpdatedAt
+          )
+        )
       } else if (editingSection) {
-        const input = createSectionUpdateInput(editingSection, values)
-        if (values.content !== editingSection.body) {
+        const nextContent = values.content ?? ''
+        const input = createSectionUpdateInput(editingSection, {
+          ...values,
+          content: nextContent
+        })
+        if (nextContent !== editingSection.body) {
           modal.confirm({
             title: '替换小节正文？',
-            content: editingSection.title,
+            content: editingSection.level === 0 ? '引言' : editingSection.title,
             okText: '替换正文',
             cancelText: '取消',
             focusable: { autoFocusButton: 'cancel' },
             okButtonProps: { danger: true },
             onOk: () => editMutation.mutateAsync(input)
           })
-        } else editMutation.mutate(input)
+        } else {
+          editMutation.mutate(input)
+        }
       }
     } catch {
       // 校验失败
@@ -145,7 +197,7 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
       footer={null}
       onCancel={() => {
         setEditingSection(null)
-        setPreviewContent(null)
+        setPreviewSection(null)
         onClose()
       }}
       destroyOnHidden
@@ -156,11 +208,7 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
             当前文档共 {sections.length} 个小节，支持独立读取、新增、修改与删除
           </Typography.Text>
           <Space>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              onClick={() => void sectionsQuery.refetch()}
-            >
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void refreshSections()}>
               刷新
             </Button>
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>
@@ -176,11 +224,7 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
             title="加载小节列表失败"
             description={sectionsQuery.error?.message}
             action={
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                onClick={() => void sectionsQuery.refetch()}
-              >
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => void refreshSections()}>
                 重试
               </Button>
             }
@@ -191,7 +235,13 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
         {editingSection && (
           <Card
             size="small"
-            title={editingSection === 'new' ? '新增小节' : `编辑小节: ${editingSection.title}`}
+            title={
+              editingSection === 'new'
+                ? '新增小节'
+                : isPreambleEditing
+                  ? '编辑引言（首个标题前正文）'
+                  : `编辑小节: ${editingSection.title}`
+            }
             extra={
               <Button type="text" size="small" onClick={() => setEditingSection(null)}>
                 取消
@@ -200,26 +250,40 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
             className="border-[var(--ant-color-primary)] shadow-xs bg-[var(--ant-color-fill-quaternary)]"
           >
             <Form form={form} layout="vertical">
-              <div className="grid grid-cols-[1fr_100px] gap-3">
-                <Form.Item
-                  name="heading"
-                  label="小节标题"
-                  rules={[{ required: true, message: '请输入标题' }]}
-                >
-                  <Input placeholder="输入标题名称" />
-                </Form.Item>
-                <Form.Item name="level" label="层级">
-                  <InputNumber min={1} max={6} className="w-full" />
-                </Form.Item>
-              </div>
-              <Form.Item
-                name="content"
-                label="小节正文 (Markdown)"
-                rules={[{ required: true, message: '请输入正文' }]}
-              >
+              {!isPreambleEditing && (
+                <div className="grid grid-cols-[1fr_100px] gap-3">
+                  <Form.Item
+                    name="heading"
+                    label="小节标题"
+                    rules={[{ required: true, whitespace: true, message: '请输入标题' }]}
+                  >
+                    <Input placeholder="输入标题名称" />
+                  </Form.Item>
+                  <Form.Item
+                    name="level"
+                    label="层级"
+                    rules={[
+                      {
+                        required: true,
+                        type: 'number',
+                        min: 1,
+                        max: 6,
+                        message: '层级为 1~6'
+                      }
+                    ]}
+                  >
+                    <InputNumber min={1} max={6} precision={0} className="w-full" />
+                  </Form.Item>
+                </div>
+              )}
+              <Form.Item name="content" label="小节正文 (Markdown)">
                 <Input.TextArea
                   rows={6}
-                  placeholder="输入小节 Markdown 正文（无需重复包含标题行）..."
+                  placeholder={
+                    isPreambleEditing
+                      ? '输入文档首个标题前的引言 Markdown 正文...'
+                      : '输入小节 Markdown 正文（无需重复包含标题行，父级标题小节可留空）...'
+                  }
                 />
               </Form.Item>
               <div className="flex justify-end">
@@ -237,19 +301,19 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
         )}
 
         {/* 预览小节浮层 */}
-        {previewContent !== null && (
+        {previewSection !== null && (
           <Card
             size="small"
             title="小节纯正文预览"
             extra={
-              <Button type="text" size="small" onClick={() => setPreviewContent(null)}>
+              <Button type="text" size="small" onClick={() => setPreviewSection(null)}>
                 关闭预览
               </Button>
             }
             className="border-[var(--ant-color-border-secondary)] shadow-xs"
           >
             <pre className="max-h-48 overflow-y-auto font-mono text-xs whitespace-pre-wrap m-0">
-              {previewContent || '*(正文为空)*'}
+              {previewSection.body || '*(正文为空)*'}
             </pre>
           </Card>
         )}
@@ -291,8 +355,12 @@ export function DocumentSectionsModal(props: DocumentSectionsModalProps): React.
               ]}
             >
               <div className="flex items-center gap-2">
-                <Tag variant="filled" color="blue" className="m-0! font-mono">
-                  H{section.level}
+                <Tag
+                  variant="filled"
+                  color={section.level === 0 ? 'default' : 'blue'}
+                  className="m-0! font-mono"
+                >
+                  {formatSectionLevelLabel(section.level)}
                 </Tag>
                 <Typography.Text strong className="text-sm">
                   {section.title}

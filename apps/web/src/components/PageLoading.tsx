@@ -10,13 +10,3 @@ export function PageLoading(): React.JSX.Element {
     </div>
   )
 }
-
-export function DocumentsPageLoading(): React.JSX.Element {
-  return (
-    <div className="h-[calc(100vh-3.25rem)] p-6">
-      <Card className="h-full">
-        <Skeleton active paragraph={{ rows: 8 }} />
-      </Card>
-    </div>
-  )
-}

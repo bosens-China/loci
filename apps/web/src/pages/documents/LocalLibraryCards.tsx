@@ -26,6 +26,7 @@ import { PageHeader } from '@/components/PageHeader'
 import {
   countLocalLibrarySources,
   filterLocalLibrarySources,
+  getWritableLibraryIds,
   type LibraryKindFilter
 } from '@/pages/documents/library-filter'
 import { LibraryOverviewStats } from '@/pages/documents/LibraryOverviewStats'
@@ -45,11 +46,7 @@ export interface LocalLibraryCardsProps {
 }
 
 /** 本地文档库主工作台：概览统计指标、关键词搜索过滤、实时抓取状态、批量操作与进入目录阅读。 */
-export function LocalLibraryCards(props: {
-  libraries: LibrarySummary[]
-  crawlStatuses: LibraryCrawlStatus[]
-  onSelect: (id: string) => void
-}): React.JSX.Element {
+export function LocalLibraryCards(props: LocalLibraryCardsProps): React.JSX.Element {
   const { message, modal } = App.useApp()
   const client = useQueryClient()
 
@@ -90,7 +87,14 @@ export function LocalLibraryCards(props: {
   const safePage = Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)))
   const start = (safePage - 1) * pageSize
   const pagedSources = filtered.slice(start, start + pageSize)
-  const selectedLibraries = filtered.filter((source) => selectedIds.includes(source.id))
+  const selectedLibraries = useMemo(
+    () => filtered.filter((source) => selectedIds.includes(source.id)),
+    [filtered, selectedIds]
+  )
+  const writableSelectedIds = useMemo(
+    () => getWritableLibraryIds(selectedLibraries),
+    [selectedLibraries]
+  )
 
   const toggleSelect = (id: string): void => {
     setSelectedIds((prev) =>
@@ -109,7 +113,7 @@ export function LocalLibraryCards(props: {
     }
   }
 
-  // 批量更新
+  // 批量更新（仅针对可写文档库执行，自动跳过旧版只读快照）
   const batchSyncMutation = useMutation({
     mutationFn: (ids: string[]) => settleLibraryActions(ids, syncLibrary),
     onSuccess: ({ succeededIds, failedIds }) => {
@@ -199,7 +203,7 @@ export function LocalLibraryCards(props: {
         github={counts.github}
       />
 
-      {/* 筛选工具栏：左侧筛选条件，右侧列表操作；统一使用默认尺寸 */}
+      {/* 筛选工具栏：左侧筛选条件，右侧列表操作 */}
       <div className="flex items-center justify-between gap-4">
         <Space size={12} wrap>
           <Input
@@ -254,7 +258,7 @@ export function LocalLibraryCards(props: {
         </Button>
       </div>
 
-      {/* 批量选择提示条：经典后台表格的已选信息栏 */}
+      {/* 批量选择提示条 */}
       {selectMode && (
         <Alert
           type="info"
@@ -263,6 +267,12 @@ export function LocalLibraryCards(props: {
             <Space size={16}>
               <span>
                 已选择 <Typography.Text strong>{selectedLibraries.length}</Typography.Text> 个文档库
+                {selectedLibraries.length > writableSelectedIds.length && (
+                  <Typography.Text type="secondary" className="ml-1 text-xs">
+                    （含 {selectedLibraries.length - writableSelectedIds.length}{' '}
+                    个只读快照，仅可删除）
+                  </Typography.Text>
+                )}
               </span>
               <Button type="link" size="small" className="px-0!" onClick={toggleSelectAll}>
                 {isAllSelected ? '取消全选' : `全选当前筛选（${filtered.length}）`}
@@ -274,9 +284,9 @@ export function LocalLibraryCards(props: {
               <Button
                 size="small"
                 icon={<SyncOutlined />}
-                disabled={!selectedLibraries.length || batchDeleteMutation.isPending}
+                disabled={!writableSelectedIds.length || batchDeleteMutation.isPending}
                 loading={batchSyncMutation.isPending}
-                onClick={() => batchSyncMutation.mutate(selectedLibraries.map((lib) => lib.id))}
+                onClick={() => batchSyncMutation.mutate(writableSelectedIds)}
               >
                 批量更新
               </Button>
@@ -307,7 +317,9 @@ export function LocalLibraryCards(props: {
               selectMode={selectMode}
               onSelectCard={() => props.onSelect(lib.id)}
               onToggleSelect={() => toggleSelect(lib.id)}
-              onEdit={() => setEditingSource(lib)}
+              onEdit={() => {
+                if (!lib.readOnly) setEditingSource(lib)
+              }}
             />
           ))}
         </div>
@@ -335,7 +347,7 @@ export function LocalLibraryCards(props: {
         </div>
       )}
 
-      {/* 分页器：有数据即展示总数，保持底部位置稳定 */}
+      {/* 分页器 */}
       {filtered.length > 0 && (
         <div className="flex justify-end">
           <Pagination

@@ -7,7 +7,18 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Card, Form, InputNumber, Segmented, Space, Tabs } from 'antd'
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Form,
+  InputNumber,
+  Segmented,
+  Space,
+  Tabs,
+  type FormItemProps
+} from 'antd'
 import { APP_SETTINGS_LIMITS, type AppSettings } from '@loci/shared'
 import { getSettings, saveSettings } from '@/api/settings'
 import { AsyncState } from '@/components/AsyncState'
@@ -16,6 +27,10 @@ import { DataTransferPanel } from '@/components/DataTransferPanel'
 import { ClearDataPanel } from '@/components/ClearDataPanel'
 import { HostnamePoliciesPanel } from '@/pages/settings/HostnamePoliciesPanel'
 import { EmbeddingModelsPanel } from '@/pages/settings/EmbeddingModelsPanel'
+import {
+  validateBatchIntervalField,
+  validateBatchIntervalMaxField
+} from '@/pages/settings/settings-validation'
 
 /** 系统设置页面：管理本地抓取并发、容量保护、域名策略与数据备份。 */
 export function SettingsPage(): React.JSX.Element {
@@ -70,7 +85,12 @@ export function SettingsPage(): React.JSX.Element {
                 min={APP_SETTINGS_LIMITS.concurrency.min}
                 max={APP_SETTINGS_LIMITS.concurrency.max}
               />
-              <NumberField name="browserConcurrency" label="浏览器渲染并发数" min={1} max={10} />
+              <NumberField
+                name="browserConcurrency"
+                label="浏览器渲染并发数"
+                min={APP_SETTINGS_LIMITS.concurrency.min}
+                max={APP_SETTINGS_LIMITS.concurrency.max}
+              />
               <NumberField
                 name="maxRetries"
                 label="请求失败重试次数"
@@ -81,15 +101,36 @@ export function SettingsPage(): React.JSX.Element {
                 name="batchIntervalSeconds"
                 label="批次最小间隔（0 为禁用）"
                 unit="秒"
-                min={0}
-                max={3000}
+                min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
+                max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
+                rules={[
+                  {
+                    validator: async (_, value: unknown) => {
+                      const err = validateBatchIntervalField(value, false)
+                      if (err) throw new Error(err)
+                    }
+                  }
+                ]}
               />
               <NumberField
                 name="batchIntervalMaxSeconds"
                 label="批次最大间隔（0 为禁用）"
                 unit="秒"
-                min={0}
-                max={3000}
+                min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
+                max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
+                dependencies={['batchIntervalSeconds']}
+                rules={[
+                  ({ getFieldValue }) => ({
+                    validator: async (_, value: unknown) => {
+                      const err = validateBatchIntervalMaxField(
+                        getFieldValue('batchIntervalSeconds'),
+                        value,
+                        false
+                      )
+                      if (err) throw new Error(err)
+                    }
+                  })
+                ]}
               />
             </div>
           </Card>
@@ -114,7 +155,7 @@ export function SettingsPage(): React.JSX.Element {
           <Alert
             type="info"
             showIcon
-            message="本地隐私与服务安全"
+            title="本地隐私与服务安全"
             description="Loci 仅监听本机 127.0.0.1 回环地址。文档、索引和搜索均在本机处理。"
           />
 
@@ -199,19 +240,28 @@ function NumberField({
   label,
   min,
   max,
-  unit
+  unit,
+  rules,
+  dependencies
 }: {
   name: keyof AppSettings
   label: string
   min: number
   max: number
   unit?: string
+  rules?: FormItemProps['rules']
+  dependencies?: FormItemProps['dependencies']
 }): React.JSX.Element {
   return (
     <Form.Item label={<span className="text-xs font-medium">{label}</span>} className="mb-0">
       <Space.Compact block>
-        <Form.Item name={name} rules={[{ required: true, message: '请输入数值' }]} noStyle>
-          <InputNumber min={min} max={max} className="w-full" />
+        <Form.Item
+          name={name}
+          dependencies={dependencies}
+          rules={rules ?? [{ required: true, message: '请输入数值' }]}
+          noStyle
+        >
+          <InputNumber min={min} max={max} precision={0} className="w-full" />
         </Form.Item>
         {unit ? (
           <Button disabled className="pointer-events-none">

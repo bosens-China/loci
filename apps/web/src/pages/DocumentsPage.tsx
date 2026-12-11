@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { listLibraries, listLibraryCrawlStatuses } from '@/api/libraries'
+import { listLibraries } from '@/api/libraries'
 import { AsyncState } from '@/components/AsyncState'
+import { useLibraryCrawlStatuses } from '@/hooks/use-library-crawl-statuses'
 import { findRelatedVersionLibraries } from '@/pages/documents/library-filter'
 import { LibraryBrowserWorkspace } from '@/pages/documents/LibraryBrowserWorkspace'
 import { LocalLibraryCards } from '@/pages/documents/LocalLibraryCards'
@@ -15,17 +16,14 @@ export function DocumentsPage(): React.JSX.Element {
     queryFn: () => listLibraries()
   })
 
-  const crawlStatuses = useQuery({
-    queryKey: ['library-crawl-statuses'],
-    queryFn: listLibraryCrawlStatuses,
-    refetchInterval: (queryState) => {
-      const hasRunning = (queryState.state.data ?? []).some((item) => item.status === 'running')
-      return hasRunning ? 2000 : 10_000
-    }
-  })
+  const crawlStatuses = useLibraryCrawlStatuses()
 
   const allLibraries = libraries.data ?? []
+  const allCrawlStatuses = crawlStatuses.data ?? []
   const selected = allLibraries.find((lib) => lib.id === state.sourceId)
+  const selectedCrawl = selected
+    ? allCrawlStatuses.find((item) => item.libraryId === selected.id)
+    : undefined
   const versionSiblings = selected ? findRelatedVersionLibraries(allLibraries, selected) : []
 
   return (
@@ -41,6 +39,8 @@ export function DocumentsPage(): React.JSX.Element {
           title={selected.name}
           category={selected.category}
           version={selected.version}
+          readOnly={selected.readOnly}
+          isCrawling={selectedCrawl?.status === 'running'}
           versionOptions={versionSiblings}
           fileId={state.documentId}
           onSelectFile={selectDocument}
@@ -51,7 +51,7 @@ export function DocumentsPage(): React.JSX.Element {
       ) : (
         <LocalLibraryCards
           libraries={allLibraries}
-          crawlStatuses={crawlStatuses.data ?? []}
+          crawlStatuses={allCrawlStatuses}
           onSelect={selectSource}
         />
       )}

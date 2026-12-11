@@ -1,29 +1,12 @@
 import { useState } from 'react'
-import {
-  CompassOutlined,
-  DownOutlined,
-  GithubOutlined,
-  GlobalOutlined,
-  RightOutlined
-} from '@ant-design/icons'
+import { CompassOutlined, GithubOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Alert, App, AutoComplete, Button, Form, Input, Modal, Radio, Tag } from 'antd'
 import {
-  Alert,
-  App,
-  AutoComplete,
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Radio,
-  Select,
-  Tag
-} from 'antd'
-import {
+  DOCUMENT_SOURCE_DEFAULTS,
+  DOCUMENT_SOURCE_LIMITS,
   parseGithubRepositoryUrl,
   type CategorySummary,
-  type CreateSourceInput,
   type DocumentSource,
   type LibrarySummary,
   type SourceInspection
@@ -36,6 +19,7 @@ import {
   updateLibrary
 } from '@/api/libraries'
 import { getLocalLibraryRemovalWarning } from '@/components/library/library-form'
+import { SourceAdvancedFields } from './SourceAdvancedFields'
 import { inferDefaultName, toSourceInput, type SourceFormValue } from './source-form'
 
 interface SourceFormModalProps {
@@ -45,6 +29,8 @@ interface SourceFormModalProps {
   onSaved: () => void
 }
 
+type FetchTargetMode = 'source' | 'explicit'
+
 /** 新增与编辑文档库弹窗：支持输入 URL 无感直抓、预先探测规模、展开高级设置及精确页面抓取。 */
 export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element {
   const { message, modal } = App.useApp()
@@ -52,12 +38,19 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
   const [form] = Form.useForm<SourceFormValue & { explicitUrlsText?: string }>()
   const [inspection, setInspection] = useState<SourceInspection | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [crawlMode, setCrawlMode] = useState<'all' | 'explicit'>('all')
+  const [fetchTargetMode, setFetchTargetMode] = useState<FetchTargetMode>('source')
 
   const url = Form.useWatch('url', form) ?? ''
   const current = typeof props.editing === 'object' ? props.editing : null
   const isEditing = current !== null
   const isGithub = Boolean(parseGithubRepositoryUrl(url))
+  const effectiveTargetMode: FetchTargetMode = isGithub ? 'source' : fetchTargetMode
+
+  const invalidateLibraryCaches = (): void => {
+    void client.invalidateQueries({ queryKey: ['categories'] })
+    void client.invalidateQueries({ queryKey: ['libraries'] })
+    void client.invalidateQueries({ queryKey: ['library-crawl-statuses'] })
+  }
 
   // 探测来源规模
   const inspect = useMutation({
@@ -77,30 +70,29 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
       const input = toSourceInput(values)
       if (current) return updateLibrary(current.id, input)
 
-      // 新增库
-      const created = await createLibrary(input as CreateSourceInput)
-
-      // 如果提供了精确页面列表
-      if (crawlMode === 'explicit' && values.explicitUrlsText?.trim()) {
-        const urls = values.explicitUrlsText
-          .split('\n')
-          .map((u) => u.trim())
-          .filter(Boolean)
-        if (urls.length > 0) {
-          await fetchLibraryPages(created.id, urls)
-          return created
+      const created = await createLibrary(input)
+      try {
+        if (effectiveTargetMode === 'explicit' && values.explicitUrlsText?.trim()) {
+          const urls = values.explicitUrlsText
+            .split('\n')
+            .map((item) => item.trim())
+            .filter(Boolean)
+          if (urls.length > 0) {
+            await fetchLibraryPages(created.id, urls)
+            return created
+          }
         }
+        await syncLibrary(created.id)
+        return created
+      } catch (error) {
+        // 创建文档库已落库成功，启动抓取异常时仍需刷新库与分类缓存
+        invalidateLibraryCaches()
+        throw error
       }
-
-      // 默认全量抓取
-      await syncLibrary(created.id)
-      return created
     },
     onSuccess: () => {
       props.onClose()
-      void client.invalidateQueries({ queryKey: ['categories'] })
-      void client.invalidateQueries({ queryKey: ['libraries'] })
-      void client.invalidateQueries({ queryKey: ['library-crawl-statuses'] })
+      invalidateLibraryCaches()
       props.onSaved()
       void message.success(isEditing ? '文档库配置已更新' : '已创建文档库并开始抓取')
     },
@@ -155,11 +147,10 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
     save.mutate(values)
   }
 
-  // 弹窗打开初始化默认值
   const initialValues: Partial<SourceFormValue> = current ?? {
-    mode: 'auto',
-    pageLimit: 1000,
-    scopePath: '/'
+    mode: DOCUMENT_SOURCE_DEFAULTS.mode,
+    pageLimit: DOCUMENT_SOURCE_DEFAULTS.pageLimit,
+    scopePath: DOCUMENT_SOURCE_DEFAULTS.scopePath
   }
 
   return (
@@ -171,7 +162,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
       cancelText="取消"
       confirmLoading={save.isPending}
       onCancel={props.onClose}
-      onOk={handleSubmit}
+      onOk={() => void handleSubmit()}
       destroyOnHidden
     >
       <Form
@@ -179,8 +170,17 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
         layout="vertical"
         initialValues={initialValues}
         onValuesChange={(changed) => {
-          if (changed.url && !isEditing && !form.isFieldTouched('name')) {
-            form.setFieldValue('name', inferDefaultName(changed.url))
+          if ('url' in changed || 'scopePath' in changed || 'excludePathPattern' in changed) {
+            setInspection(null)
+          }
+          if ('url' in changed) {
+            const nextUrl = changed.url ?? ''
+            if (parseGithubRepositoryUrl(nextUrl)) {
+              setFetchTargetMode('source')
+            }
+            if (!isEditing && !form.isFieldTouched('name')) {
+              form.setFieldValue('name', inferDefaultName(nextUrl))
+            }
           }
         }}
         className="pt-3"
@@ -188,7 +188,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
         <Form.Item
           name="url"
           label={
-            <div className="flex items-center justify-between w-full">
+            <div className="flex w-full items-center justify-between">
               <span>{isGithub ? 'GitHub 仓库地址' : '文档站点 URL'}</span>
               {!isEditing && (
                 <Button
@@ -196,8 +196,8 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
                   size="small"
                   icon={<CompassOutlined />}
                   loading={inspect.isPending}
-                  onClick={handleInspect}
-                  className="p-0! h-auto text-xs"
+                  onClick={() => void handleInspect()}
+                  className="h-auto p-0! text-xs"
                 >
                   探测规模
                 </Button>
@@ -226,7 +226,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
             type="info"
             showIcon
             className="mb-4 text-xs"
-            message={`探测策略: ${inspection.discovery} · 预估页面数: ${inspection.estimatedPages !== null ? `~${inspection.estimatedPages}` : inspection.discoveredPages}`}
+            title={`探测策略: ${inspection.discovery} · 预估页面数: ${inspection.estimatedPages !== null ? `~${inspection.estimatedPages}` : inspection.discoveredPages}`}
             description={
               inspection.pathGroups?.length ? (
                 <div className="mt-1 flex flex-wrap gap-1">
@@ -244,9 +244,15 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
         <Form.Item
           name="name"
           label="文档库名称"
-          rules={[{ required: true, message: '请输入文档库名称' }]}
+          rules={[
+            { required: true, whitespace: true, message: '请输入文档库名称' },
+            {
+              max: DOCUMENT_SOURCE_LIMITS.nameLength.max,
+              message: `名称不能超过 ${DOCUMENT_SOURCE_LIMITS.nameLength.max} 个字符`
+            }
+          ]}
         >
-          <Input placeholder="例如：React 官方文档" />
+          <Input maxLength={DOCUMENT_SOURCE_LIMITS.nameLength.max} placeholder="例如：react" />
         </Form.Item>
 
         <div className="grid grid-cols-2 gap-3">
@@ -262,23 +268,23 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
           </Form.Item>
         </div>
 
-        {!isEditing && (
+        {!isEditing && !isGithub && (
           <div className="mb-4">
             <Radio.Group
-              value={crawlMode}
-              onChange={(e) => setCrawlMode(e.target.value)}
+              value={effectiveTargetMode}
+              onChange={(e) => setFetchTargetMode(e.target.value as FetchTargetMode)}
               size="small"
               className="mb-2"
             >
-              <Radio.Button value="all">整站/子树抓取</Radio.Button>
+              <Radio.Button value="source">整站/子树抓取</Radio.Button>
               <Radio.Button value="explicit">精确指定页面</Radio.Button>
             </Radio.Group>
 
-            {crawlMode === 'explicit' && (
+            {effectiveTargetMode === 'explicit' && (
               <Form.Item
                 name="explicitUrlsText"
                 label="指定页面 URL 列表（每行一个）"
-                rules={[{ required: true, message: '请输入至少一个页面 URL' }]}
+                rules={[{ required: true, whitespace: true, message: '请输入至少一个页面 URL' }]}
                 className="mb-0"
               >
                 <Input.TextArea
@@ -290,57 +296,11 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
           </div>
         )}
 
-        {/* 高级配置折叠面板 */}
-        <div className="border-t border-[var(--ant-color-split)] pt-3">
-          <Button
-            type="text"
-            size="small"
-            icon={showAdvanced ? <DownOutlined /> : <RightOutlined />}
-            onClick={() => setShowAdvanced(!showAdvanced)}
-            className="p-0! text-xs text-[var(--ant-color-text-secondary)] mb-3"
-          >
-            {showAdvanced ? '收起抓取高级配置' : '展开抓取高级配置（收录范围、排除正则、模式等）'}
-          </Button>
-
-          {showAdvanced && (
-            <div className="space-y-3 rounded-lg bg-[var(--ant-color-fill-quaternary)] p-3">
-              <div className="grid grid-cols-2 gap-3">
-                <Form.Item name="scopePath" label="限定路径前缀" className="mb-0">
-                  <Input placeholder="/" disabled={isGithub} />
-                </Form.Item>
-                <Form.Item name="pageLimit" label="最大收录页数" className="mb-0">
-                  <InputNumber min={1} max={5000} className="w-full" placeholder="1000" />
-                </Form.Item>
-              </div>
-
-              {!isGithub && (
-                <div className="grid grid-cols-2 gap-3">
-                  <Form.Item name="mode" label="抓取模式" className="mb-0">
-                    <Select
-                      options={[
-                        { label: '自动推断 (推荐)', value: 'auto' },
-                        { label: '纯 HTTP 快速抓取', value: 'http' },
-                        { label: '无头浏览器渲染 (SPA/JS)', value: 'browser' }
-                      ]}
-                    />
-                  </Form.Item>
-                  <Form.Item name="excludePathPattern" label="排除路径正则" className="mb-0">
-                    <Input placeholder="^/(blog|v1)/" />
-                  </Form.Item>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <Form.Item name="httpConcurrency" label="HTTP 并发数" className="mb-0">
-                  <InputNumber min={1} max={30} className="w-full" placeholder="全局默认" />
-                </Form.Item>
-                <Form.Item name="browserConcurrency" label="浏览器并发数" className="mb-0">
-                  <InputNumber min={1} max={10} className="w-full" placeholder="全局默认" />
-                </Form.Item>
-              </div>
-            </div>
-          )}
-        </div>
+        <SourceAdvancedFields
+          isGithub={isGithub}
+          expanded={showAdvanced}
+          onToggle={() => setShowAdvanced(!showAdvanced)}
+        />
       </Form>
     </Modal>
   )

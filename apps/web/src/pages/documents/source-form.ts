@@ -2,6 +2,7 @@ import {
   DEFAULT_LIBRARY_CATEGORY,
   DEFAULT_LIBRARY_VERSION,
   DOCUMENT_SOURCE_DEFAULTS,
+  deriveSourceName,
   parseGithubRepositoryUrl,
   type CreateSourceInput,
   type FetchMode,
@@ -39,25 +40,15 @@ export function toSourceInput(value: SourceFormValue): CreateSourceInput {
     pageLimit: value.pageLimit ?? DOCUMENT_SOURCE_DEFAULTS.pageLimit,
     scopePath: github ? DOCUMENT_SOURCE_DEFAULTS.scopePath : value.scopePath?.trim() || '/',
     excludePathPattern: github ? null : value.excludePathPattern?.trim() || null,
-    httpConcurrency: value.httpConcurrency ?? null,
-    browserConcurrency: value.browserConcurrency ?? null,
+    httpConcurrency: github ? null : (value.httpConcurrency ?? null),
+    browserConcurrency: github ? null : (value.browserConcurrency ?? null),
     githubArchiveLimitMb: github ? (value.githubArchiveLimitMb ?? null) : null,
     githubMarkdownLimitMb: github ? (value.githubMarkdownLimitMb ?? null) : null
   }
 }
 
-/** 根据 URL 推断简短默认库名 */
+/** 复用 @loci/shared 的仓库名与主域名推导规则生成简短默认库名。 */
 export function inferDefaultName(url: string): string {
-  try {
-    const parsed = new URL(url)
-    const github = parseGithubRepositoryUrl(url)
-    if (github) return `${github.owner}/${github.repo}`
-    const pathParts = parsed.pathname.split('/').filter(Boolean)
-    if (pathParts.length > 0) {
-      return pathParts[0]!
-    }
-    return parsed.hostname
-  } catch {
-    return '新建文档库'
-  }
+  const trimmed = url.trim()
+  return parseGithubRepositoryUrl(trimmed)?.repo || deriveSourceName(trimmed)
 }

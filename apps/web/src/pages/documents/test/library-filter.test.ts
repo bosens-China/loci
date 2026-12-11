@@ -1,6 +1,14 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { LibrarySummary } from '@loci/shared'
-import { filterLocalLibrarySources, findRelatedVersionLibraries } from '../library-filter'
+import { LocalLibraryCardItem } from '../LocalLibraryCardItem'
+import {
+  filterLocalLibrarySources,
+  findRelatedVersionLibraries,
+  getWritableLibraryIds
+} from '../library-filter'
 
 function createSummary(
   input: Pick<LibrarySummary, 'id' | 'name' | 'url' | 'kind'> & Partial<LibrarySummary>
@@ -81,5 +89,38 @@ describe('本地文档库过滤', () => {
   it('聚合同名或同来源的多个版本供阅读工作台切换', () => {
     const related = findRelatedVersionLibraries(mockSources, mockSources[3]!)
     expect(related.map((item) => `${item.id}:${item.version}`)).toEqual(['src-4:v19', 'src-3:v18'])
+  })
+
+  it('旧版只读快照过滤掉批量更新目标，并在卡片中隐藏更新与配置写操作', () => {
+    const readOnlySnapshot = createSummary({
+      id: 'legacy-cloud-1',
+      name: '旧版快照库',
+      url: 'https://legacy.example.com/docs',
+      kind: 'web',
+      readOnly: true
+    })
+    expect(getWritableLibraryIds([mockSources[0]!, readOnlySnapshot, mockSources[1]!])).toEqual([
+      'src-1',
+      'src-2'
+    ])
+
+    const client = new QueryClient()
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(LocalLibraryCardItem, {
+          library: readOnlySnapshot,
+          isSelected: false,
+          selectMode: false,
+          onSelectCard: () => {},
+          onToggleSelect: () => {},
+          onEdit: () => {}
+        })
+      )
+    )
+    expect(html).toContain('删除')
+    expect(html).not.toContain('>更新<')
+    expect(html).not.toContain('>配置<')
   })
 })

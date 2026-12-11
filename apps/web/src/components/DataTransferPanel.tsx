@@ -78,7 +78,7 @@ export function DataTransferPanel({
               />
             )}
             {filtered && categories.error && (
-              <Alert type="error" message={categories.error.message} />
+              <Alert type="error" title={categories.error.message} />
             )}
             <Button
               icon={<DownloadOutlined />}
@@ -110,7 +110,7 @@ export function DataTransferPanel({
           {importing.data && (
             <Alert
               type="success"
-              message={`已新增 ${importing.data.importedLibraries - importing.data.replacedLibraries} 个库，覆盖 ${importing.data.replacedLibraries} 个库，导入 ${importing.data.importedDocuments} 篇文档。`}
+              title={`已新增 ${importing.data.importedLibraries - importing.data.replacedLibraries} 个库，覆盖 ${importing.data.replacedLibraries} 个库，导入 ${importing.data.importedDocuments} 篇文档。`}
             />
           )}
           <input

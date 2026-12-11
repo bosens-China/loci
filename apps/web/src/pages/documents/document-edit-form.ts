@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query'
 import type { DocumentDetail, UpdateDocumentInput } from '@loci/shared'
 
 /**
@@ -6,7 +7,7 @@ import type { DocumentDetail, UpdateDocumentInput } from '@loci/shared'
  */
 export function calculateDocumentUpdate(
   original: DocumentDetail,
-  values: { title: string; content: string; language?: string }
+  values: { title: string; content?: string; language?: string }
 ): UpdateDocumentInput {
   const updateInput: UpdateDocumentInput = {
     expectedUpdatedAt: original.updatedAt
@@ -15,11 +16,27 @@ export function calculateDocumentUpdate(
   if (trimmedTitle !== original.title) {
     updateInput.title = trimmedTitle
   }
-  if (values.content !== original.content) {
-    updateInput.content = values.content
+  const nextContent = values.content ?? ''
+  if (nextContent !== original.content) {
+    updateInput.content = nextContent
   }
   if (values.language && values.language !== original.language) {
     updateInput.language = values.language
   }
   return updateInput
+}
+
+/** 文档或小节增删改后统一失效关联的库摘要、目录树、多选预览与单篇详情缓存。 */
+export function invalidateLibraryDocumentQueries(
+  client: Pick<QueryClient, 'invalidateQueries'>,
+  libraryId: string,
+  docId?: string | null
+): void {
+  void client.invalidateQueries({ queryKey: ['libraries'] })
+  void client.invalidateQueries({ queryKey: ['library-tree', libraryId] })
+  void client.invalidateQueries({ queryKey: ['library-multi-files', libraryId] })
+  if (docId) {
+    void client.invalidateQueries({ queryKey: ['library-file', libraryId, docId] })
+    void client.invalidateQueries({ queryKey: ['document-detail', docId] })
+  }
 }

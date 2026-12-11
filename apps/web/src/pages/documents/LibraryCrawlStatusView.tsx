@@ -21,7 +21,18 @@ export function CrawlStatusLine(props: CrawlStatusLineProps): React.JSX.Element 
 }
 
 function StatusContent({ status, lastUpdated }: CrawlStatusLineProps): React.JSX.Element {
-  const updated = lastUpdated ? `更新于 ${formatDateTime(lastUpdated)}` : '尚未抓取'
+  const formattedFinished = status?.finishedAt ? formatDateTime(status.finishedAt) : '—'
+  const formattedLast =
+    lastUpdated && lastUpdated !== '尚未更新' ? formatDateTime(lastUpdated) : '—'
+  const displayTime =
+    formattedFinished !== '—'
+      ? formattedFinished
+      : formattedLast !== '—'
+        ? formattedLast
+        : lastUpdated && lastUpdated !== '尚未更新'
+          ? lastUpdated
+          : null
+  const updated = displayTime ? `更新于 ${displayTime}` : '尚未抓取'
 
   if (status?.status === 'running') {
     const { discovered, processed, currentUrl } = status.progress

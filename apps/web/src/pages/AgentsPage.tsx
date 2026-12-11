@@ -193,7 +193,7 @@ function AgentCard(props: AgentCardProps): React.JSX.Element {
     <Card
       hoverable
       className="shadow-xs overflow-hidden transition-all hover:border-[var(--ant-color-primary)]"
-      styles={{ body: { padding: '16px 20px' } }}
+      classNames={{ body: 'px-5! py-4!' }}
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ant-color-border-secondary)] pb-3">
         <div className="flex items-center gap-3">

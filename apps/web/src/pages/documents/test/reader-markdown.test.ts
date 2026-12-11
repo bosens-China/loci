@@ -3,7 +3,13 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { DocumentReadResult, DocumentRecord } from '@loci/shared'
 import { DocumentReaderPanel } from '../DocumentReaderPanel'
-import { normalizeReaderMarkdown, readerTitle, resolveReaderUrl } from '../reader-markdown'
+import {
+  buildCombinedReaderMarkdown,
+  isReaderPreviewTruncated,
+  normalizeReaderMarkdown,
+  readerTitle,
+  resolveReaderUrl
+} from '../reader-markdown'
 
 const document: DocumentRecord = {
   id: 'guide',
@@ -122,5 +128,45 @@ describe('文档阅读视图边界', () => {
       expect(html).toContain(`id="doc-${id}-intro"`)
       expect(html).toContain(`src="https://${id}.test/demo.png"`)
     }
+  })
+
+  it('多文档复制内容携带来源 URL，并在任意文档预览被截断时给出截断标记与告警标志', () => {
+    const fullDoc: DocumentReadResult = {
+      ...document,
+      id: 'full',
+      title: 'Full Doc',
+      path: '/full.md',
+      url: 'https://vuejs.org/full.md',
+      content: '完整正文',
+      offset: 0,
+      totalChars: 4,
+      truncated: false
+    }
+    const truncatedByNextOffset: DocumentReadResult = {
+      ...document,
+      id: 'partial',
+      title: 'Partial Doc',
+      path: '/partial.md',
+      url: 'https://vuejs.org/partial.md',
+      content: '部分正文',
+      offset: 0,
+      nextOffset: 20000,
+      totalChars: 45000,
+      truncated: false
+    }
+
+    expect(isReaderPreviewTruncated(fullDoc)).toBe(false)
+    expect(isReaderPreviewTruncated(truncatedByNextOffset)).toBe(true)
+
+    const fullResult = buildCombinedReaderMarkdown([fullDoc])
+    expect(fullResult.hasTruncated).toBe(false)
+    expect(fullResult.markdown).toContain('URL: https://vuejs.org/full.md')
+    expect(fullResult.markdown).not.toContain('预览已截断')
+
+    const mixedResult = buildCombinedReaderMarkdown([fullDoc, truncatedByNextOffset])
+    expect(mixedResult.hasTruncated).toBe(true)
+    expect(mixedResult.markdown).toContain('URL: https://vuejs.org/full.md')
+    expect(mixedResult.markdown).toContain('URL: https://vuejs.org/partial.md')
+    expect(mixedResult.markdown).toContain('预览已截断')
   })
 })

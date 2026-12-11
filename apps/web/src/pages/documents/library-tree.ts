@@ -1,6 +1,5 @@
 import type { Key } from 'react'
 import type { UrlTreeNode } from '@loci/shared'
-import { getLibraryTree } from '@/api/documents'
 
 /** 空格属于同一条查询，保留整句语义。 */
 export function parseTreeQueries(input: string): string[] {
@@ -13,17 +12,6 @@ export function parseTreeQueries(input: string): string[] {
 /** 目录树默认加载深度，支持深层目录避免被截断。 */
 export const DEFAULT_TREE_DEPTH = 100
 
-/** 深度加载目录树（当未提供 queries 时，指定 depth 加载） */
-export async function loadCompleteLibraryTree(
-  libraryId: string,
-  queries?: string[]
-): Promise<UrlTreeNode[]> {
-  return getLibraryTree(libraryId, {
-    depth: DEFAULT_TREE_DEPTH,
-    queries: queries?.length ? queries : undefined
-  })
-}
-
 /** 收集树中所有目录节点的 Key，用于默认展开或一键展开 */
 export function libraryFolderKeys(nodes: UrlTreeNode[]): string[] {
   return nodes.flatMap((node) =>
@@ -31,8 +19,7 @@ export function libraryFolderKeys(nodes: UrlTreeNode[]): string[] {
   )
 }
 
-/** 收集树中所有可读叶子节点的 ID */
-export function collectReadableDocIds(nodes: UrlTreeNode[]): string[] {
+function collectReadableDocIds(nodes: UrlTreeNode[]): string[] {
   return nodes.flatMap((node) =>
     node.readable ? [node.id] : collectReadableDocIds(node.children ?? [])
   )

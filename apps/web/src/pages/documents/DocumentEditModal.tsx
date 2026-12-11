@@ -5,7 +5,7 @@ import { Alert, App, Button, Form, Input, Modal, Skeleton } from 'antd'
 import type { CreateDocumentInput, DocumentDetail, DocumentRecord } from '@loci/shared'
 import { ApiError } from '@/api/client'
 import { createDocument, getDocument, updateDocument } from '@/api/documents'
-import { calculateDocumentUpdate } from './document-edit-form'
+import { calculateDocumentUpdate, invalidateLibraryDocumentQueries } from './document-edit-form'
 
 export interface DocumentEditModalProps {
   libraryId: string
@@ -62,21 +62,23 @@ export function DocumentEditModal(props: DocumentEditModalProps): React.JSX.Elem
       values: CreateDocumentInput
       detail: DocumentDetail | null
     }) => {
+      const normalizedValues = {
+        ...values,
+        content: values.content ?? ''
+      }
       if (detail) {
-        const updateInput = calculateDocumentUpdate(detail, values)
+        const updateInput = calculateDocumentUpdate(detail, normalizedValues)
         return updateDocument(detail.id, updateInput)
       }
       return createDocument(libraryId, {
-        title: values.title.trim(),
-        path: values.path?.trim() || undefined,
-        content: values.content,
-        language: values.language || 'markdown'
+        title: normalizedValues.title.trim(),
+        path: normalizedValues.path?.trim() || undefined,
+        content: normalizedValues.content,
+        language: normalizedValues.language || 'markdown'
       })
     },
     onSuccess: (saved) => {
-      void client.invalidateQueries({ queryKey: ['library-tree', libraryId] })
-      void client.invalidateQueries({ queryKey: ['library-file', libraryId, saved.id] })
-      void client.invalidateQueries({ queryKey: ['document-detail', saved.id] })
+      invalidateLibraryDocumentQueries(client, libraryId, saved.id)
       void message.success(isEditing ? '文档已更新' : '文档已创建')
       onSuccess(saved)
       onClose()
@@ -99,8 +101,12 @@ export function DocumentEditModal(props: DocumentEditModalProps): React.JSX.Elem
     if (!values) return
     const detail = isEditing ? docDetailQuery.data : null
     if (isEditing && !detail) return
-    const input = { values, detail: detail ?? null }
-    if (detail && values.content !== detail.content) {
+    const normalizedValues: CreateDocumentInput = {
+      ...values,
+      content: values.content ?? ''
+    }
+    const input = { values: normalizedValues, detail: detail ?? null }
+    if (detail && normalizedValues.content !== detail.content) {
       modal.confirm({
         title: '替换文档正文？',
         content: detail.title,
@@ -110,7 +116,9 @@ export function DocumentEditModal(props: DocumentEditModalProps): React.JSX.Elem
         okButtonProps: { danger: true },
         onOk: () => saveMutation.mutateAsync(input)
       })
-    } else saveMutation.mutate(input)
+    } else {
+      saveMutation.mutate(input)
+    }
   }
 
   return (
@@ -167,7 +175,7 @@ export function DocumentEditModal(props: DocumentEditModalProps): React.JSX.Elem
           <Form.Item
             name="title"
             label="文档标题"
-            rules={[{ required: true, message: '请输入文档标题' }]}
+            rules={[{ required: true, whitespace: true, message: '请输入文档标题' }]}
           >
             <Input placeholder="输入文档标题" />
           </Form.Item>
@@ -176,22 +184,18 @@ export function DocumentEditModal(props: DocumentEditModalProps): React.JSX.Elem
             <Form.Item
               name="path"
               label="逻辑相对路径 (Path)"
-              rules={[{ required: true, message: '请输入相对路径' }]}
+              rules={[{ required: true, whitespace: true, message: '请输入相对路径' }]}
               extra="如 /guide/getting-started.md，将对应目录树层级"
             >
               <Input placeholder="/guide/intro.md" />
             </Form.Item>
           )}
 
-          <Form.Item
-            name="content"
-            label="Markdown 正文"
-            rules={[{ required: true, message: '请输入 Markdown 正文' }]}
-          >
+          <Form.Item name="content" label="Markdown 正文">
             <Input.TextArea
               rows={14}
               className="font-mono text-xs leading-relaxed"
-              placeholder="# 标题&#10;&#10;正文内容..."
+              placeholder="# 标题&#10;&#10;正文内容（可留空保存）..."
             />
           </Form.Item>
         </Form>

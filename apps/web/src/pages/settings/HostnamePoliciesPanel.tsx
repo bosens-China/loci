@@ -2,8 +2,18 @@ import { useState } from 'react'
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { App, Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, Tag } from 'antd'
-import type { HostnameCrawlPolicy, SaveHostnameCrawlPolicyInput } from '@loci/shared'
+import {
+  APP_SETTINGS_LIMITS,
+  normalizeHostnamePolicyInput,
+  type HostnameCrawlPolicy,
+  type SaveHostnameCrawlPolicyInput
+} from '@loci/shared'
 import { deleteHostnamePolicy, listHostnamePolicies, saveHostnamePolicy } from '@/api/settings'
+import {
+  validateBatchIntervalField,
+  validateBatchIntervalMaxField,
+  validateHostnameField
+} from '@/pages/settings/settings-validation'
 import { formatDateTime } from '@/utils/format'
 
 const QUERY_KEY = ['hostname-policies'] as const
@@ -54,6 +64,24 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
     setEditingPolicy(record)
     form.setFieldsValue(record)
     setModalOpen(true)
+  }
+
+  const handleSave = async (): Promise<void> => {
+    const values = await form.validateFields().catch(() => undefined)
+    if (!values) return
+    try {
+      saveMutation.mutate(
+        normalizeHostnamePolicyInput({
+          hostname: values.hostname,
+          httpConcurrency: values.httpConcurrency ?? null,
+          browserConcurrency: values.browserConcurrency ?? null,
+          batchIntervalMinSeconds: values.batchIntervalMinSeconds ?? null,
+          batchIntervalMaxSeconds: values.batchIntervalMaxSeconds ?? null
+        })
+      )
+    } catch (error) {
+      void message.error(error instanceof Error ? error.message : '域名策略参数无效')
+    }
   }
 
   const columns = [
@@ -131,7 +159,7 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex items-center justify-between">
         <div className="text-sm text-[var(--ant-color-text-secondary)]">
           为反爬严格或负载敏感的特定目标域名单独设置抓取速率与批次间隔。
         </div>
@@ -161,19 +189,19 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
         cancelText="取消"
         confirmLoading={saveMutation.isPending}
         onCancel={() => setModalOpen(false)}
-        onOk={() => {
-          form.validateFields().then((values) => saveMutation.mutate(values))
-        }}
+        onOk={() => void handleSave()}
       >
         <Form form={form} layout="vertical" className="pt-2">
           <Form.Item
             name="hostname"
             label="域名 (Hostname)"
+            required
             rules={[
-              { required: true, message: '请输入域名' },
               {
-                pattern: /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/u,
-                message: '请输入有效域名（如 docs.example.com，不包含协议或路径）'
+                validator: async (_, value: unknown) => {
+                  const err = validateHostnameField(value)
+                  if (err) throw new Error(err)
+                }
               }
             ]}
           >
@@ -182,19 +210,70 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
 
           <div className="grid grid-cols-2 gap-4">
             <Form.Item name="httpConcurrency" label="HTTP 并发数（留空使用默认）">
-              <InputNumber min={1} max={30} className="w-full" placeholder="默认" />
+              <InputNumber
+                min={APP_SETTINGS_LIMITS.concurrency.min}
+                max={APP_SETTINGS_LIMITS.concurrency.max}
+                precision={0}
+                className="w-full"
+                placeholder="默认"
+              />
             </Form.Item>
             <Form.Item name="browserConcurrency" label="浏览器并发数（留空使用默认）">
-              <InputNumber min={1} max={10} className="w-full" placeholder="默认" />
+              <InputNumber
+                min={APP_SETTINGS_LIMITS.concurrency.min}
+                max={APP_SETTINGS_LIMITS.concurrency.max}
+                precision={0}
+                className="w-full"
+                placeholder="默认"
+              />
             </Form.Item>
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <Form.Item name="batchIntervalMinSeconds" label="最小批次间隔 (秒)">
-              <InputNumber min={0} max={3600} className="w-full" placeholder="默认 0" />
+            <Form.Item
+              name="batchIntervalMinSeconds"
+              label="最小批次间隔 (秒)"
+              rules={[
+                {
+                  validator: async (_, value: unknown) => {
+                    const err = validateBatchIntervalField(value, true)
+                    if (err) throw new Error(err)
+                  }
+                }
+              ]}
+            >
+              <InputNumber
+                min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
+                max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
+                precision={0}
+                className="w-full"
+                placeholder="默认（或 0 / 100~3000）"
+              />
             </Form.Item>
-            <Form.Item name="batchIntervalMaxSeconds" label="最大批次间隔 (秒)">
-              <InputNumber min={0} max={3600} className="w-full" placeholder="默认 0" />
+            <Form.Item
+              name="batchIntervalMaxSeconds"
+              label="最大批次间隔 (秒)"
+              dependencies={['batchIntervalMinSeconds']}
+              rules={[
+                ({ getFieldValue }) => ({
+                  validator: async (_, value: unknown) => {
+                    const err = validateBatchIntervalMaxField(
+                      getFieldValue('batchIntervalMinSeconds'),
+                      value,
+                      true
+                    )
+                    if (err) throw new Error(err)
+                  }
+                })
+              ]}
+            >
+              <InputNumber
+                min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
+                max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
+                precision={0}
+                className="w-full"
+                placeholder="默认（或 0 / 100~3000）"
+              />
             </Form.Item>
           </div>
         </Form>

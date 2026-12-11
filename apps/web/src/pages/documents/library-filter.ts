@@ -18,6 +18,13 @@ export function countLocalLibrarySources(
   return { total, web, github }
 }
 
+/** 提取支持抓取与配置写操作的非只读文档库 ID 列表（旧版只读快照仅允许读取、导出与删除）。 */
+export function getWritableLibraryIds(
+  sources: readonly Pick<DocumentSource, 'id' | 'readOnly'>[]
+): string[] {
+  return sources.filter((source) => !source.readOnly).map((source) => source.id)
+}
+
 /** 根据来源类型和关键词组合过滤本地文档库列表。 */
 export function filterLocalLibrarySources<T extends LibrarySummary | DocumentSource>(
   sources: T[],

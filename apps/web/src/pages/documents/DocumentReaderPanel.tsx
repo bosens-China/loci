@@ -15,6 +15,8 @@ import {
 import { App, Button, Empty, Popconfirm, Skeleton, Space, Typography } from 'antd'
 import { formatDateTime } from '@/utils/format'
 import {
+  buildCombinedReaderMarkdown,
+  isReaderPreviewTruncated,
   normalizeReaderMarkdown,
   readerTitle,
   remarkReaderHeadings,
@@ -42,12 +44,16 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
 
   const activeContent = props.document?.content ?? ''
 
-  const handleCopyMarkdown = async (text: string): Promise<void> => {
+  const handleCopyMarkdown = async (text: string, hasTruncated = false): Promise<void> => {
     if (!text) return
     try {
       await navigator.clipboard.writeText(text)
       setCopied(true)
-      void message.success('Markdown 正文已复制')
+      if (hasTruncated) {
+        void message.warning('合并内容已复制（含已截断预览，单篇阅读可查看并复制完整正文）')
+      } else {
+        void message.success('Markdown 正文已复制')
+      }
       setTimeout(() => setCopied(false), 2000)
     } catch {
       void message.error('复制失败，请手动复制')
@@ -91,9 +97,9 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
       (sum, d) => sum + (d.totalChars ?? d.content.length),
       0
     )
-    const combinedMarkdown = props.multipleDocuments
-      .map((d) => `# ${d.title}\n\n*路径: ${d.path}*\n\n${d.content}`)
-      .join('\n\n---\n\n')
+    const { markdown: combinedMarkdown, hasTruncated } = buildCombinedReaderMarkdown(
+      props.multipleDocuments
+    )
 
     return (
       <div className="flex h-full flex-col overflow-hidden bg-[var(--ant-color-bg-container)]">
@@ -105,12 +111,13 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
               </Typography.Title>
               <Typography.Text type="secondary" className="mt-1 block text-xs">
                 共计约 {totalChars.toLocaleString()} 字符
+                {hasTruncated ? ' · 部分文档预览已截断' : ''}
               </Typography.Text>
             </div>
             <Space size={8}>
               <Button
                 icon={copied ? <CheckOutlined /> : <CopyOutlined />}
-                onClick={() => handleCopyMarkdown(combinedMarkdown)}
+                onClick={() => void handleCopyMarkdown(combinedMarkdown, hasTruncated)}
               >
                 复制合并内容
               </Button>
@@ -129,8 +136,11 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
               className="prose dark:prose-invert max-w-none text-sm leading-relaxed"
             >
               <h2>{readerTitle(d.title)}</h2>
-              <p>{d.path}</p>
-              {(d.nextOffset !== undefined || d.truncated) && (
+              <p className="font-mono text-xs text-[var(--ant-color-text-secondary)]">
+                {d.path}
+                {d.url ? ` · URL: ${d.url}` : ''}
+              </p>
+              {isReaderPreviewTruncated(d) && (
                 <Typography.Text type="warning">
                   预览已截断，单篇阅读可查看及复制完整正文。
                 </Typography.Text>
@@ -186,7 +196,7 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
           <Space size={8}>
             <Button
               icon={copied ? <CheckOutlined /> : <CopyOutlined />}
-              onClick={() => handleCopyMarkdown(activeContent)}
+              onClick={() => void handleCopyMarkdown(activeContent)}
             >
               复制
             </Button>
