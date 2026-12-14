@@ -1,33 +1,30 @@
+![Loci](./assets/banner.jpg)
+
 # Loci
 
-面向 AI Agent 的本地优先技术文档知识库，通过 **Skill + CLI** 供 AI 检索本地原文，并内置本机 Web UI 方便随时查看。
+[![npm version](https://img.shields.io/npm/v/@boses/cli)](https://www.npmjs.com/package/@boses/cli)
+[![Node.js >= 22.16](https://img.shields.io/badge/node-%3E%3D22.16-brightgreen)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
-## 为什么做 Loci
+面向 AI Agent 的本地优先技术文档知识库。
 
-AI 写代码时经常依赖旧记忆，容易用错依赖版本或编造不存在的参数。临时联网搜索结果不稳定，也不方便反复查阅和核对出处。
+AI 写代码时常依赖旧记忆，容易用错依赖版本或编造参数。Loci 把公开文档、GitHub 仓库和 OpenAPI 规范按版本存为本地 Markdown 与索引。通过 **Skill + CLI** 让 AI 直接查原文并附带出处，同时自带本机 **Web UI** 方便随时查看。
 
-Loci 把公开技术文档按项目版本存成本机 Markdown 与索引。AI 遇到具体 API、配置或迁移问题时，直接查询本地原文并在回答中附带来源 URL。
+## AI 接入
 
-## 核心作用
+### 1. 安装 CLI
 
-- **多来源本地收录**：自动识别公开文档站点、GitHub 仓库和 OpenAPI 规范，按分类与版本保存为本地 Markdown。
-- **Skill + CLI 驱动 AI**：提供 `use-loci` Skill 与 JSON 输出命令，支持全文检索、可选本机向量混合检索和命中小节直读。
-- **本机 Web UI 查看与管理**：与 CLI 共用同一份本地 SQLite 数据，方便在浏览器中直观查看文档库、抓取状态和 Agent 接入情况。
-
-## 快速上手
-
-### 安装
-
-需要 **Node.js >= 22.16**。全局安装 `@boses/cli` 即可获得 `loci` 命令、内置 Skill 与本机 Web UI：
+需要 **Node.js >= 22.16**，全局安装 `@boses/cli` 即可获得 `loci` 命令、内置 `use-loci` Skill 与本机 Web UI：
 
 ```bash
 npm install -g @boses/cli
-loci --version
 ```
 
-### 接入 AI
+### 2. 接入编码助手
 
-支持 `codex`、`cursor`、`vscode`、`claude-code`、`antigravity` 和 `pi`。推荐执行一键全局接入，同步全局 `use-loci` Skill 与受管规则区块：
+支持 `codex`、`cursor`、`vscode`、`claude-code`、`antigravity` 和 `pi`。
+
+**方式一：一键全局接入（推荐）**，同步全局 `use-loci` Skill 与规则区块：
 
 ```bash
 # 交互选择客户端，或直接指定客户端名称
@@ -39,44 +36,28 @@ loci setup status
 loci setup remove codex
 ```
 
-如果只想安装 Skill、不写入全局规则，可用 `loci skills` 管理项目级或全局目录：
+**方式二：仅安装 Skill**，不写入全局规则：
 
 ```bash
 loci skills add use-loci
 loci skills add use-loci --agent cursor --global
 ```
 
-### 让 AI 使用
+### 3. 开始使用
 
-接入后直接向 AI 提问与项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会根据项目依赖版本自动找库、检索并读取原文，缺库或过时时再按需收录和刷新。
+接入后直接向 AI 提问与当前项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会按项目依赖版本自动找库、检索原文并在缺库时收录，无需手动操作命令。
 
-按需开启的可选能力：
+## 本机 Web UI
 
-```bash
-# 安装本机向量模型（minilm 或 bge-m3），启用关键词与语义混合检索
-loci model install minilm
-
-# 需要抓取纯前端渲染站点时，安装受管无头浏览器
-loci browser install
-```
-
-### 打开 Web UI 查看
-
-运行以下命令在本机浏览器打开管理界面（默认地址 `http://127.0.0.1:4520`，加 `--no-open` 可仅启动服务）：
+运行以下命令在浏览器中打开本地界面（默认 `http://127.0.0.1:4520`），方便查看已收录的文档库、原文内容、抓取进度与各客户端的接入状态：
 
 ```bash
 loci ui
 ```
 
-可以在界面中直观完成以下查看与维护：
+更多命令参数可随时运行 `loci --help` 查看。
 
-- 按分类和版本浏览文档库、目录树与 Markdown 正文，按需手动编辑内容或小节。
-- 查看抓取任务的实时进度、终态与失败页面明细。
-- 检查各 AI 客户端的接入状态，一键同步或移除。
-- 管理本机向量模型、受管浏览器、域名并发策略及 ZIP 备份导入导出。
+## 反馈与协议
 
-## 延伸阅读与协议
-
-- 命令速查：[`.agents/skills/use-loci/references/cli.md`](./.agents/skills/use-loci/references/cli.md)（完整参数可运行 `loci --help` 或 `loci <command> --help`）
-- 产品与设计说明：[`docs/PRD.md`](./docs/PRD.md)
-- 许可证：[MIT](./LICENSE)
+- 问题反馈：[GitHub Issues](https://github.com/bosens-China/loci/issues)
+- 开源协议：[MIT](./LICENSE)
