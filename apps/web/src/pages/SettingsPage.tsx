@@ -100,7 +100,7 @@ export function SettingsPage(): React.JSX.Element {
               <NumberField
                 name="batchIntervalSeconds"
                 label="批次最小间隔（0 为禁用）"
-                unit="秒"
+                unit="毫秒"
                 min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
                 max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
                 rules={[
@@ -115,7 +115,7 @@ export function SettingsPage(): React.JSX.Element {
               <NumberField
                 name="batchIntervalMaxSeconds"
                 label="批次最大间隔（0 为禁用）"
-                unit="秒"
+                unit="毫秒"
                 min={APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}
                 max={APP_SETTINGS_LIMITS.batchIntervalSeconds.max}
                 dependencies={['batchIntervalSeconds']}

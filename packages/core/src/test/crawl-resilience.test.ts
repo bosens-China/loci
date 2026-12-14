@@ -82,6 +82,19 @@ describe('抓取分支、安全边界与恢复能力', () => {
         sleep: async () => undefined
       })
     ).rejects.toBeInstanceOf(SsrfBlockedError)
+
+    // 放行本机代理 TUN Fake-IP（198.18.0.0/15），确保开代理时公开文档可正常抓取。
+    await expect(
+      fetchHttpPage('https://vite.dev/guide/', {
+        fetchImpl: vi.fn<typeof fetch>(
+          async () => new Response('<html><title>Vite</title><main>ok</main></html>')
+        ),
+        originHostname: 'vite.dev',
+        lookup: async () => ['198.18.1.190'],
+        maxRetries: 0,
+        sleep: async () => undefined
+      })
+    ).resolves.toMatchObject({ status: 200 })
   })
 
   it('拒绝二进制与含空字节的 HTTP 响应且不中断同队列其余页面', async () => {
@@ -379,7 +392,7 @@ describe('抓取分支、安全边界与恢复能力', () => {
     await Promise.all([gate!(), gate!()])
     expect(pauses).toEqual([])
     await Promise.all([gate!(), gate!()])
-    expect(pauses).toEqual([100_000])
+    expect(pauses).toEqual([100])
   })
 
   it('GitHub ZIP 遇到单个软链接 Markdown 时记录单文件失败并继续收录其余文档，同时按 pageLimit 统计进度', async () => {

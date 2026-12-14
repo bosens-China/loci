@@ -118,13 +118,13 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
         )
     },
     {
-      title: '批次间隔 (秒)',
+      title: '批次间隔 (毫秒)',
       key: 'batchInterval',
       render: (_: unknown, record: HostnameCrawlPolicy) => {
         if (record.batchIntervalMinSeconds === null && record.batchIntervalMaxSeconds === null) {
           return <span className="text-[var(--ant-color-text-tertiary)]">无间隔</span>
         }
-        return `${record.batchIntervalMinSeconds ?? 0}s ~ ${record.batchIntervalMaxSeconds ?? 0}s`
+        return `${record.batchIntervalMinSeconds ?? 0}ms ~ ${record.batchIntervalMaxSeconds ?? 0}ms`
       }
     },
     {
@@ -232,7 +232,7 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
           <div className="grid grid-cols-2 gap-4">
             <Form.Item
               name="batchIntervalMinSeconds"
-              label="最小批次间隔 (秒)"
+              label="最小批次间隔 (毫秒)"
               rules={[
                 {
                   validator: async (_, value: unknown) => {
@@ -252,7 +252,7 @@ export function HostnamePoliciesPanel(): React.JSX.Element {
             </Form.Item>
             <Form.Item
               name="batchIntervalMaxSeconds"
-              label="最大批次间隔 (秒)"
+              label="最大批次间隔 (毫秒)"
               dependencies={['batchIntervalMinSeconds']}
               rules={[
                 ({ getFieldValue }) => ({

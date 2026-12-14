@@ -32,9 +32,10 @@ export function createBatchIntervalController(
     const currentIndex = dispatched
     dispatched += 1
     if (currentIndex > 0 && currentIndex % batchSize === 0) {
-      const pauseSeconds = randomIntervalSeconds(minSeconds, maxSeconds, options.random)
-      if (pauseSeconds > 0) {
-        const pause = abortableSleep(pauseSeconds * 1000, options.signal, sleep)
+      const pauseMs = randomIntervalSeconds(minSeconds, maxSeconds, options.random)
+      if (pauseMs > 0) {
+        // 历史字段名虽保留 Seconds 后缀，但实际配置边界 100~3000 语义为毫秒。
+        const pause = abortableSleep(pauseMs, options.signal, sleep)
         activeGate = pause
         await pause
       }

@@ -6,8 +6,8 @@ import {
 } from '@loci/shared'
 
 /**
- * 校验单个批次间隔秒数字段（全局设置必填，域名策略允许留空为 null）：
- * 仅允许 0（禁用）或 APP_SETTINGS_LIMITS.batchIntervalSeconds.min..max 之间的整数秒，拦截 1..99 等非法区间。
+ * 校验单个批次间隔毫秒数字段（全局设置必填，域名策略允许留空为 null）：
+ * 仅允许 0（禁用）或 APP_SETTINGS_LIMITS.batchIntervalSeconds.min..max 之间的整数毫秒，拦截 1..99 等非法区间。
  */
 export function validateBatchIntervalField(value: unknown, allowNull = false): string | null {
   if (value === null || value === undefined || value === '') {
@@ -15,13 +15,13 @@ export function validateBatchIntervalField(value: unknown, allowNull = false): s
   }
   if (!isValidBatchIntervalSeconds(value)) {
     const { disabled, min, max } = APP_SETTINGS_LIMITS.batchIntervalSeconds
-    return `须为 ${disabled}（禁用）或 ${min}~${max} 之间的整数秒`
+    return `须为 ${disabled}（禁用）或 ${min}~${max} 之间的整数毫秒`
   }
   return null
 }
 
 /**
- * 校验批次最大间隔秒数字段：先校验自身范围，再按共享契约校验与最小间隔的区间关系。
+ * 校验批次最大间隔毫秒数字段：先校验自身范围，再按共享契约校验与最小间隔的区间关系。
  */
 export function validateBatchIntervalMaxField(
   minValue: unknown,

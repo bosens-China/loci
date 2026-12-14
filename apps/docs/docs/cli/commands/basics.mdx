@@ -36,9 +36,9 @@ loci config domain list --json
 loci config domain remove docs.example.org
 ```
 
-`loci config` 和 `loci config list` 均显示当前设置。`loci config set <key> <value>` 接受主题 `theme`（`auto`、`light`、`dark`），以及 `http-concurrency`、`browser-concurrency`、`max-retries`、`batch-interval-seconds`、`batch-interval-max-seconds`、`github-archive-limit-mb` 和 `github-markdown-limit-mb`。
+`loci config` 和 `loci config list` 均显示当前设置。`loci config set <key> <value>` 接受主题 `theme`（`auto`、`light`、`dark`），以及 `http-concurrency`、`browser-concurrency`、`max-retries`、`batch-interval-seconds`、`batch-interval-max-seconds`（单位为毫秒，填 `0` 禁用或 `100`～`3000`）、`github-archive-limit-mb` 和 `github-markdown-limit-mb`。
 
-`loci config domain set <hostname>` 支持 `--http-concurrency`、`--browser-concurrency`、`--batch-interval-min-seconds` 和 `--batch-interval-max-seconds`。每项可填整数或 `inherit`，后者清除该项覆盖。
+`loci config domain set <hostname>` 支持 `--http-concurrency`、`--browser-concurrency`、`--batch-interval-min-seconds` 和 `--batch-interval-max-seconds`（批次间隔单位为毫秒）。每项可填整数或 `inherit`，后者清除该项覆盖。
 
 移除域名策略需要确认。已核对目标的非交互脚本可用 `loci config domain remove <hostname> --yes`。
 

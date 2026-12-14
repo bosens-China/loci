@@ -49,8 +49,8 @@ export function registerConfigCommands(program: Command): void {
   jsonOption(domain.command('set <hostname>').description('更新域名策略，inherit 表示继承全局设置'))
     .option('--http-concurrency <n|inherit>', 'HTTP 并发')
     .option('--browser-concurrency <n|inherit>', '浏览器并发')
-    .option('--batch-interval-min-seconds <n|inherit>', '最小批次间隔')
-    .option('--batch-interval-max-seconds <n|inherit>', '最大批次间隔')
+    .option('--batch-interval-min-seconds <n|inherit>', '最小批次间隔（毫秒，0 为禁用）')
+    .option('--batch-interval-max-seconds <n|inherit>', '最大批次间隔（毫秒，0 为禁用）')
     .action(async (hostname: string, opts: DomainOptions, command: Command) => {
       const patch = Object.fromEntries(
         Object.entries(opts)

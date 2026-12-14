@@ -76,7 +76,7 @@ function isPrivateIpv4(ip: string): boolean {
   if (a === 169 && b === 254) return true
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && (b === 0 || b === 168)) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
+  // 198.18.0.0/15 是本机代理工具（Clash/Surge/Sing-box）TUN Fake-IP 常用网段，并非私网或云元数据，不拦截。
   if (a >= 224) return true
   return false
 }

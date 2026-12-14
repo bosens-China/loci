@@ -77,7 +77,7 @@ export function validateSettings(settings: AppSettings): AppSettings {
   }
   if (!isValidBatchIntervalSeconds(settings.batchIntervalSeconds)) {
     throw new Error(
-      `批次间隔必须为 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}，或 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.min} 到 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.max} 之间的整数秒`
+      `批次间隔必须为 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}，或 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.min} 到 ${APP_SETTINGS_LIMITS.batchIntervalSeconds.max} 之间的整数毫秒`
     )
   }
   if (!isValidBatchIntervalRange(settings.batchIntervalSeconds, settings.batchIntervalMaxSeconds)) {
