@@ -39,6 +39,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
   const [inspection, setInspection] = useState<SourceInspection | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [fetchTargetMode, setFetchTargetMode] = useState<FetchTargetMode>('source')
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false)
 
   const url = Form.useWatch('url', form) ?? ''
   const current = typeof props.editing === 'object' ? props.editing : null
@@ -173,12 +174,15 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
           if ('url' in changed || 'scopePath' in changed || 'excludePathPattern' in changed) {
             setInspection(null)
           }
+          if ('name' in changed) {
+            setNameManuallyEdited(Boolean(changed.name?.trim()))
+          }
           if ('url' in changed) {
             const nextUrl = changed.url ?? ''
             if (parseGithubRepositoryUrl(nextUrl)) {
               setFetchTargetMode('source')
             }
-            if (!isEditing && !form.isFieldTouched('name')) {
+            if (!isEditing && !nameManuallyEdited) {
               form.setFieldValue('name', inferDefaultName(nextUrl))
             }
           }

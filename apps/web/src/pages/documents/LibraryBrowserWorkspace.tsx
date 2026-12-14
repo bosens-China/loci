@@ -140,23 +140,23 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--ant-color-bg-container)]">
       {/* 顶部工作区栏 */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--ant-color-border-secondary)] bg-[var(--ant-color-bg-container)] px-5">
-        <div className="flex min-w-0 items-center gap-3">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ant-color-border-secondary)] bg-[var(--ant-color-bg-container)] px-4 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <Button
             type="text"
             icon={<ArrowLeftOutlined />}
             onClick={props.onBack}
-            className="text-[var(--ant-color-text-secondary)] hover:text-[var(--ant-color-text)]"
+            className="shrink-0 text-[var(--ant-color-text-secondary)] hover:text-[var(--ant-color-text)]"
           >
             返回库列表
           </Button>
-          <div className="h-4 w-px bg-[var(--ant-color-border-secondary)]" />
-          <div className="flex min-w-0 items-center gap-2">
-            <Typography.Title level={5} className="m-0! truncate">
+          <div className="h-4 w-px shrink-0 bg-[var(--ant-color-border-secondary)]" />
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <Typography.Title level={5} className="m-0! min-w-0 truncate">
               {props.title}
             </Typography.Title>
             {props.category && (
-              <Tag variant="filled" color="blue" className="m-0!">
+              <Tag variant="filled" color="blue" className="m-0! shrink-0">
                 {props.category}
               </Tag>
             )}
@@ -170,24 +170,24 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
                   value: item.id,
                   label: `版本 ${item.version || 'latest'}`
                 }))}
-                className="min-w-28"
+                className="min-w-28 shrink-0"
               />
             ) : (
               props.version && (
-                <Tag variant="filled" className="m-0!">
+                <Tag variant="filled" className="m-0! shrink-0">
                   {props.version}
                 </Tag>
               )
             )}
             {props.readOnly && (
-              <Tag variant="filled" className="m-0!">
+              <Tag variant="filled" className="m-0! shrink-0">
                 只读快照
               </Tag>
             )}
           </div>
         </div>
 
-        <Space size={8}>
+        <Space size={8} className="shrink-0">
           {!props.readOnly && (
             <>
               <Button

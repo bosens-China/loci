@@ -118,7 +118,8 @@ export function DataTransferPanel({
             type="file"
             accept="application/zip,.zip"
             onChange={onFile}
-            className="hidden"
+            hidden
+            className="hidden!"
           />
         </Card>
       </div>

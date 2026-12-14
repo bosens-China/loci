@@ -17,7 +17,8 @@ export function ThemeSwitcher(): React.JSX.Element {
   const mutation = useMutation({
     mutationFn: async (theme: ThemeMode) => {
       setStoredThemeMode(theme)
-      const current = settings.data ?? (await getSettings().catch(() => null))
+      const current =
+        client.getQueryData<AppSettings>(['settings']) ?? (await getSettings().catch(() => null))
       if (current) {
         return saveSettings({ ...current, theme })
       }
@@ -32,7 +33,10 @@ export function ThemeSwitcher(): React.JSX.Element {
       }
       return { previous }
     },
-    onSuccess: () => void client.invalidateQueries({ queryKey: ['settings'] }),
+    onSuccess: (saved) => {
+      if (saved) client.setQueryData<AppSettings>(['settings'], saved)
+      void client.invalidateQueries({ queryKey: ['settings'] })
+    },
     onError: (_err, _newTheme, context) => {
       if (context?.previous) client.setQueryData(['settings'], context.previous)
       void message.error('主题切换失败')
@@ -53,6 +57,7 @@ export function ThemeSwitcher(): React.JSX.Element {
         onClick={() => mutation.mutate(nextTheme)}
         className="text-[var(--ant-color-text-secondary)]"
         aria-label={tooltip}
+        data-testid="theme-switcher"
       />
     </Tooltip>
   )

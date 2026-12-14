@@ -175,15 +175,15 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
   const doc = props.document
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--ant-color-bg-container)]">
+    <div className="flex h-full min-w-0 flex-col overflow-hidden bg-[var(--ant-color-bg-container)]">
       <header className="shrink-0 border-b border-[var(--ant-color-border-secondary)] px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <Typography.Title level={4} className="m-0! truncate">
               {readerTitle(doc.title)}
             </Typography.Title>
             <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[var(--ant-color-text-secondary)]">
-              <span className="max-w-120 truncate font-mono">{doc.url || doc.id}</span>
+              <span className="max-w-full truncate font-mono">{doc.url || doc.id}</span>
               {doc.updatedAt && (
                 <>
                   <span>·</span>
@@ -193,7 +193,7 @@ export function DocumentReaderPanel(props: DocumentReaderPanelProps): React.JSX.
             </div>
           </div>
 
-          <Space size={8}>
+          <Space size={8} wrap className="shrink-0">
             <Button
               icon={copied ? <CheckOutlined /> : <CopyOutlined />}
               onClick={() => void handleCopyMarkdown(activeContent)}
