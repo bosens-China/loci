@@ -7,6 +7,7 @@ import { registerConfigCommands } from './commands/config.js'
 import { registerCrawlCommands } from './commands/crawl.js'
 import { registerDataCommands } from './commands/data.js'
 import { registerEditCommands } from './commands/doc.js'
+import { registerLibraryEditCommand } from './commands/library-edit.js'
 import { registerQueryCommands } from './commands/query.js'
 import { registerSetupCommand } from './commands/setup.js'
 import { registerSkillsCommands } from './commands/skills.js'
@@ -36,6 +37,7 @@ export function createProgram(json = false): Command {
   registerCategoryCommands(program)
   registerQueryCommands(program)
   registerEditCommands(program)
+  registerLibraryEditCommand(program)
   registerWebCommand(program)
   registerSkillsCommands(program)
   registerBrowserCommands(program)
