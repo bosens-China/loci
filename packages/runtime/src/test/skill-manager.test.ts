@@ -69,8 +69,8 @@ describe('SkillManager', () => {
     const target = join(root, 'home/.cursor/skills/use-loci')
     await manager.add({ agent: 'cursor' })
     writeFileSync(join(target, 'SKILL.md'), '# local edit\n')
-    const oldReference = join(target, 'references/cli.md')
-    mkdirSync(join(target, 'references'))
+    const oldReference = join(target, 'references/legacy.md')
+    mkdirSync(join(target, 'references'), { recursive: true })
     writeFileSync(oldReference, '# old CLI reference')
 
     expect(manager.preview({ agent: 'cursor' })[0]).toMatchObject({ status: 'modified' })

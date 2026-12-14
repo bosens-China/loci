@@ -13,4 +13,4 @@ description: 用本地 loci CLI 查阅与项目版本匹配的 API、配置、SD
 
 管理操作按用户明确要求执行。删除、覆盖、缩小收录范围或安装软件前需获得授权。已获授权的非交互操作按命令要求使用 `--yes`。
 
-参数和示例按需查阅 [文档库命令](https://bosens-china.github.io/loci/cli/commands/local-library.md) 或 [完整文档索引](https://bosens-china.github.io/loci/llms.txt)。离线时用 `loci <命令> --help`。
+参数和示例按需查阅 [CLI 命令参考](./references/cli.md)，完整选项用 `loci <命令> --help`。
