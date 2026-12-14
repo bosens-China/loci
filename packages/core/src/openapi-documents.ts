@@ -67,7 +67,6 @@ function* projectEntry({
   models
 }: OpenApiEntryProjection): Generator<ProjectedOpenApiDocument> {
   const operationNames = new Map<string, Set<string>>()
-  const modelNames = new Set<string>()
   const overviewPath = joinPath(root, 'index.md')
   yield {
     url: documentUrl(entry.url, overviewPath),
@@ -100,10 +99,13 @@ function* projectEntry({
     }
   }
 
+  const modelFolder = '数据模型'
+  const modelNames = operationNames.get(modelFolder) ?? new Set<string>()
+  operationNames.set(modelFolder, modelNames)
   for (const model of models) {
     const baseName = safeSegment(model.name, 'model')
     const fileName = allocateFileName(baseName, 'model', modelNames)
-    const relativePath = joinPath(root, '数据模型', fileName)
+    const relativePath = joinPath(root, modelFolder, fileName)
     yield {
       url: documentUrl(entry.url, relativePath),
       title: model.name,

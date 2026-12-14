@@ -375,3 +375,13 @@ it.each([false, true])(
   },
   30000
 )
+
+it('fetch 对 GitHub 仓库使用 --pages 会提前拒绝且不持久化孤立文档库', async () => {
+  const rejected = await childCli(
+    'fetch',
+    'https://github.com/vuejs/docs/blob/main/README.md',
+    '--pages'
+  ).done
+  expect(rejected.code).toBe(2)
+  expect(await cli.json('list')).toEqual([])
+})

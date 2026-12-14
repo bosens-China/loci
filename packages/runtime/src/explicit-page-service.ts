@@ -1,17 +1,34 @@
 import {
   classifyExplicitPageUrls,
+  createBatchIntervalController,
   fetchExplicitPages,
   type CrawlProgress,
-  type ExplicitPageResult,
   type SourceFetchMode
 } from '@loci/core'
 import type { ForegroundCrawlState } from '@loci/shared'
 import type { LocalBrowserCrawler, BrowserInstallPrompt } from './browser-crawler.js'
+import {
+  explicitPageProgress,
+  mergeCrawlProgress,
+  mergeExplicitPageProgress,
+  resolveSourceBatchInterval
+} from './crawl-progress-utils.js'
+export {
+  explicitPageProgress,
+  mergeCrawlProgress,
+  mergeExplicitPageProgress,
+  resolveSourceBatchInterval
+}
 import { crawlRequestKey } from './crawl-task-coordinator.js'
 import type { LociDatabase, SourceConfig } from './database.js'
 import type { ExplicitPageWriteResult } from './explicit-page-database.js'
 import { waitForCrawlLockRelease, waitForExternalCrawl } from './external-crawl.js'
-import { CrawlCancelledError, RuntimeLockedError, acquireRunningCrawl } from './runtime-lock.js'
+import {
+  CrawlCancelledError,
+  RuntimeLockedError,
+  acquireRunningCrawl,
+  isEditRuntimeLock
+} from './runtime-lock.js'
 
 export interface ExplicitPageFetchResult {
   runId?: string
@@ -74,10 +91,7 @@ export async function runExplicitPageFetch(
     const result = byUrl.get(item.url)
     return result ? [result] : []
   })
-  return {
-    ...fetched,
-    items
-  }
+  return { ...fetched, items }
 }
 
 async function acquireAndFetch(
@@ -115,21 +129,24 @@ async function acquireAndFetch(
   } catch (error) {
     if (options.detached || !(error instanceof RuntimeLockedError)) throw error
     if (!error.record || error.key !== `crawl-${sourceId}`) throw error
-    try {
-      await waitForExternalCrawl(options.database, sourceId, onProgress, signal, {
-        dataDir: options.dataDir,
-        record: error.record
-      })
-    } catch (waitError) {
-      if (signal?.aborted || waitError instanceof CrawlCancelledError) throw waitError
-      // 现有整库任务失败也不应吞掉本次指定页面请求，锁释放后继续补抓。
+    if (!isEditRuntimeLock(error.record)) {
+      try {
+        await waitForExternalCrawl(options.database, sourceId, onProgress, signal, {
+          dataDir: options.dataDir,
+          record: error.record
+        })
+      } catch (waitError) {
+        if (signal?.aborted || waitError instanceof CrawlCancelledError) throw waitError
+        // 现有整库任务失败也不应吞掉本次指定页面请求，锁释放后继续补抓。
+      }
     }
     await waitForCrawlLockRelease(options.dataDir, sourceId, signal)
-    const covered =
-      urls.length && resultFromRecentTargets(options.database, sourceId, urls, requestedAt)
+    const covered = urls.length
+      ? resultFromRecentTargets(options.database, sourceId, urls, requestedAt)
+      : resultFromRecentInvalidRun(options.database, sourceId, requestKey, requestedAt)
     if (covered) {
       return invalidCount
-        ? { ...covered, progress: addInvalidProgress(covered.progress, invalidCount) }
+        ? { ...covered, progress: withRejected(addInvalidProgress(covered.progress, invalidCount)) }
         : covered
     }
     return acquireAndFetch(
@@ -251,15 +268,24 @@ function reportInvalidPages(
   )
 }
 
-export function explicitPageProgress(items: readonly ExplicitPageResult[]): CrawlProgress {
-  const failures = items.flatMap((item) => (item.failure ? [item.failure] : []))
+function resultFromRecentInvalidRun(
+  database: LociDatabase,
+  sourceId: string,
+  requestKey: string,
+  requestedAt: string
+): ExplicitPageFetchResult | undefined {
+  const latest = database.getLatestCrawlRun(sourceId)
+  if (
+    !latest ||
+    latest.requestKey !== requestKey ||
+    !latest.startedAt ||
+    latest.startedAt < requestedAt
+  )
+    return undefined
   return {
-    queued: items.length,
-    processed: items.length,
-    succeeded: items.filter((item) => item.status === 'fetched').length,
-    failed: items.filter((item) => item.status !== 'fetched').length,
-    limitReached: false,
-    ...(failures.length ? { failures } : {})
+    runId: latest.id,
+    items: [],
+    progress: { queued: 0, processed: 0, succeeded: 0, failed: 0, limitReached: false }
   }
 }
 
@@ -312,27 +338,7 @@ function addInvalidProgress(progress: CrawlProgress, count: number): CrawlProgre
   }
 }
 
-export function mergeExplicitPageProgress(
-  progress: CrawlProgress,
-  pages: readonly ExplicitPageResult[]
-): CrawlProgress {
-  return pages.length ? mergeCrawlProgress(progress, explicitPageProgress(pages)) : progress
-}
-
-export function mergeCrawlProgress(first: CrawlProgress, second: CrawlProgress): CrawlProgress {
-  const failures = [...(first.failures ?? []), ...(second.failures ?? [])]
-  return {
-    queued: first.queued + second.queued,
-    processed: first.processed + second.processed,
-    succeeded: first.succeeded + second.succeeded,
-    failed: first.failed + second.failed,
-    limitReached: first.limitReached || second.limitReached,
-    ...(failures.length ? { failures } : {}),
-    ...(second.node ? { node: second.node } : {})
-  }
-}
-
-/** 三种入口共用指定页面的来源设置、浏览器和逐页进度适配。 */
+/** 三种入口共用指定页面的来源设置、自动无浏览器降级、批次限速和逐页进度适配。 */
 export function fetchSourceExplicitPages(options: {
   database: LociDatabase
   browser: LocalBrowserCrawler
@@ -346,23 +352,34 @@ export function fetchSourceExplicitPages(options: {
   const fetchMode = options.fetchMode ?? options.source.fetchMode
   const policy = options.database.getHostnameCrawlPolicy(options.source.hostname)
   const settings = options.database.getSettings()
+  const concurrency =
+    fetchMode === 'browser'
+      ? (options.source.browserConcurrency ??
+        policy?.browserConcurrency ??
+        settings.browserConcurrency)
+      : (options.source.httpConcurrency ?? policy?.httpConcurrency ?? settings.httpConcurrency)
+  const interval = resolveSourceBatchInterval(settings, policy)
+
   return fetchExplicitPages({
     urls: options.urls,
     hostname: options.source.hostname,
     excludePathPattern: options.source.excludePathPattern,
     fetchMode,
-    concurrency:
-      fetchMode === 'browser'
-        ? (options.source.browserConcurrency ??
-          policy?.browserConcurrency ??
-          settings.browserConcurrency)
-        : (options.source.httpConcurrency ?? policy?.httpConcurrency ?? settings.httpConcurrency),
+    concurrency,
     maxRetries: settings.maxRetries,
     signal: options.signal,
+    waitIfPaused: createBatchIntervalController({
+      batchSize: concurrency,
+      ...interval,
+      signal: options.signal
+    }),
     onProgress: options.onProgress,
     crawler: {
       fetchPage: (url, request) => options.browser.fetchPage(url, request)
     },
-    beforeBrowserCrawl: () => options.browser.ensureInstalled(options.onBrowserMissing)
+    beforeBrowserCrawl: async () => {
+      if (fetchMode === 'auto') return options.browser.isInstalled()
+      await options.browser.ensureInstalled(options.onBrowserMissing)
+    }
   })
 }

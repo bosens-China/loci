@@ -17,6 +17,13 @@ import type { CrawledDocument, CrawlFailure, CrawlProgress } from './types.js'
 
 const githubEntryLimit = 100_000
 
+class SingleMarkdownEntryLimitError extends Error {
+  constructor(relativePath: string) {
+    super(`Markdown/MDX 文件超过 5 MB 安全上限：${relativePath}`)
+    this.name = 'SingleMarkdownEntryLimitError'
+  }
+}
+
 export interface GithubSourceOptions {
   repository: GithubRepository
   pageLimit: number
@@ -89,8 +96,18 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
   const failures: CrawlFailure[] = []
   let entries = 0
   let markdownBytes = 0
-  let markdownSeen = 0
   let limitReached = false
+
+  const recordFailure = (relativePath: string, url: string, failure: CrawlFailure): void => {
+    failures.push(failure)
+    report(options, documents.length, failures, documents.length + failures.length, limitReached, {
+      id: relativePath,
+      url,
+      title: basename(relativePath),
+      status: 'failed'
+    })
+  }
+
   try {
     for await (const entry of zipEntries(zip)) {
       throwIfAborted(options.signal)
@@ -99,17 +116,53 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
         throw new Error(`GitHub ZIP 条目超过安全上限 ${githubEntryLimit}`)
       const relativePath = normalizeArchivePath(entry.fileName)
       if (!relativePath || !isMarkdownDocumentPath(relativePath)) continue
-      if (isSymlink(entry))
-        throw new Error(`GitHub ZIP 包含不支持的 Markdown/MDX 软链接：${relativePath}`)
-      markdownSeen += 1
-      if (markdownSeen > options.pageLimit) {
+      if (documents.length + failures.length >= options.pageLimit) {
         limitReached = true
         continue
       }
-      if (entry.uncompressedSize > GITHUB_SINGLE_MARKDOWN_LIMIT_BYTES) {
-        throw new Error(`Markdown/MDX 文件超过 5 MB 安全上限：${relativePath}`)
+      const url = githubBlobUrl(options.repository, options.revision, relativePath)
+      if (isSymlink(entry)) {
+        recordFailure(relativePath, url, {
+          url,
+          reason: 'request_error',
+          message: `GitHub ZIP 包含不支持的 Markdown/MDX 软链接：${relativePath}`,
+          retryable: false
+        })
+        continue
       }
-      markdownBytes += entry.uncompressedSize
+      if (entry.uncompressedSize > GITHUB_SINGLE_MARKDOWN_LIMIT_BYTES) {
+        recordFailure(relativePath, url, {
+          url,
+          reason: 'request_error',
+          message: `Markdown/MDX 文件超过 5 MB 安全上限：${relativePath}`,
+          retryable: false
+        })
+        continue
+      }
+      let buffer: Buffer
+      try {
+        buffer = await readEntry(
+          zip,
+          entry,
+          relativePath,
+          GITHUB_SINGLE_MARKDOWN_LIMIT_BYTES,
+          options.signal
+        )
+      } catch (error) {
+        throwIfAborted(options.signal)
+        if (error instanceof SingleMarkdownEntryLimitError) {
+          recordFailure(relativePath, url, {
+            url,
+            reason: 'request_error',
+            message: error.message,
+            retryable: false
+          })
+          continue
+        }
+        throw error
+      }
+      throwIfAborted(options.signal)
+      markdownBytes += buffer.byteLength
       if (markdownBytes > options.markdownLimit) {
         throw new GithubLimitError(
           `Markdown/MDX 总大小超过 ${formatGithubBytes(options.markdownLimit)} 上限`,
@@ -118,22 +171,13 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
           options.markdownLimit
         )
       }
-      const buffer = await readEntry(zip, entry, GITHUB_SINGLE_MARKDOWN_LIMIT_BYTES, options.signal)
-      throwIfAborted(options.signal)
       const markdown = buffer.toString('utf8')
-      const url = githubBlobUrl(options.repository, options.revision, relativePath)
       if (isGitLfsPointer(markdown)) {
-        failures.push({
+        recordFailure(relativePath, url, {
           url,
           reason: 'git_lfs_unsupported',
           message: `Git LFS Markdown/MDX 不受支持：${relativePath}`,
           retryable: false
-        })
-        report(options, documents.length, failures, markdownSeen, limitReached, {
-          id: relativePath,
-          url,
-          title: basename(relativePath),
-          status: 'failed'
         })
         continue
       }
@@ -142,7 +186,7 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
         title: basename(relativePath),
         language: 'und',
         markdown: isMarkdownPath(relativePath)
-          ? rewriteGithubMarkdown(markdown, {
+          ? safeRewriteGithubMarkdown(markdown, {
               repository: options.repository,
               revision: options.revision,
               relativePath
@@ -152,17 +196,29 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
         fetchMode: 'http',
         relativePath
       })
-      report(options, documents.length, failures, markdownSeen, limitReached, {
-        id: relativePath,
-        url,
-        title: basename(relativePath),
-        status: 'success'
-      })
+      report(
+        options,
+        documents.length,
+        failures,
+        documents.length + failures.length,
+        limitReached,
+        {
+          id: relativePath,
+          url,
+          title: basename(relativePath),
+          status: 'success'
+        }
+      )
     }
   } finally {
     zip.close()
   }
-  const progress = toProgress(documents.length, failures, markdownSeen, limitReached)
+  const progress = toProgress(
+    documents.length,
+    failures,
+    documents.length + failures.length,
+    limitReached
+  )
   options.onProgress?.(progress)
   return {
     documents,
@@ -170,6 +226,17 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
     defaultBranch: options.defaultBranch,
     revision: options.revision,
     unchanged: false
+  }
+}
+
+function safeRewriteGithubMarkdown(
+  markdown: string,
+  context: Parameters<typeof rewriteGithubMarkdown>[1]
+): string {
+  try {
+    return rewriteGithubMarkdown(markdown, context)
+  } catch {
+    return markdown
   }
 }
 
@@ -207,6 +274,7 @@ async function* zipEntries(zip: yauzl.ZipFile): AsyncGenerator<yauzl.Entry> {
 function readEntry(
   zip: yauzl.ZipFile,
   entry: yauzl.Entry,
+  relativePath: string,
   limit: number,
   signal?: AbortSignal
 ): Promise<Buffer> {
@@ -225,8 +293,7 @@ function readEntry(
       signal?.addEventListener('abort', abort, { once: true })
       stream.on('data', (chunk: Buffer) => {
         total += chunk.byteLength
-        if (total > limit)
-          stream.destroy(new Error(`ZIP 条目实际大小超过安全上限：${entry.fileName}`))
+        if (total > limit) stream.destroy(new SingleMarkdownEntryLimitError(relativePath))
         else chunks.push(Buffer.from(chunk))
       })
       stream.once('error', (streamError) => {

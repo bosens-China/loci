@@ -13,9 +13,12 @@ describe('路径排除正则', () => {
     expect(matches?.('https://docs.example.com/en/guide?next=/zh')).toBe(false)
   })
 
-  it('拒绝无效或过长正则', () => {
+  it('拒绝无效、过长或存在回溯风险的嵌套量词正则', () => {
     expect(() => normalizeExcludePathPattern('[')).toThrow()
     expect(() => normalizeExcludePathPattern('a'.repeat(501))).toThrow()
+    expect(() => normalizeExcludePathPattern('(a+)+')).toThrow()
+    expect(() => normalizeExcludePathPattern('(.*)+')).toThrow()
+    expect(() => normalizeExcludePathPattern('(foo)\\1+')).toThrow()
   })
 
   it('支持关键词式路径匹配', () => {

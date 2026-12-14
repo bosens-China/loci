@@ -1,4 +1,5 @@
 import type { CrawlFailure, CrawlProgress } from '@loci/shared'
+import type { HostAddressLookup } from './ssrf.js'
 
 export type {
   CrawlFailure,
@@ -38,6 +39,8 @@ export interface CrawledPage {
   status: number
   retryAfter?: string | null
   page?: ParsedPage
+  errorMessage?: string
+  nonRetryable?: boolean
 }
 
 export interface CrawlDuplicate {
@@ -49,8 +52,11 @@ export interface FetchOptions {
   timeoutMs?: number
   maxRetries?: number
   fetchImpl?: typeof fetch
-  sleep?: (milliseconds: number) => Promise<void>
+  sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
   signal?: AbortSignal
+  headers?: HeadersInit
+  originHostname?: string
+  lookup?: HostAddressLookup
 }
 
 /** 每页完成后的可恢复边界，包含排队和仍在处理的标准化 URL。 */
@@ -69,6 +75,7 @@ export interface HttpCrawlOptions {
   seedPage?: CrawledPage
   concurrency?: number
   fetch?: FetchOptions['fetchImpl']
+  lookup?: HostAddressLookup
   sleep?: FetchOptions['sleep']
   maxRetries?: number
   signal?: AbortSignal

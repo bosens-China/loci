@@ -7,6 +7,8 @@ export function normalizeUrl(input: string): string {
   if (!allowedProtocols.has(url.protocol)) {
     throw new Error('文档源只支持 HTTP 或 HTTPS URL')
   }
+  url.username = ''
+  url.password = ''
   url.search = ''
   url.hash = ''
   return url.toString()

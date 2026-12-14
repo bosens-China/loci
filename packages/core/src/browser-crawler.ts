@@ -2,11 +2,13 @@ import { BrowserPool, PlaywrightPlugin, type BrowserPoolOptions } from '@crawlee
 import type { Browser, BrowserType, LaunchOptions, Page, Request } from 'playwright-core'
 import { isAllowedNavigation, normalizeUrl, parsePage } from './crawl.js'
 import { waitForStableContent, type RenderedCrawler, type RenderedPageRequest } from './rendered.js'
+import { assertSafeTargetUrl, SsrfBlockedError, type HostAddressLookup } from './ssrf.js'
 import type { CrawledPage } from './types.js'
 
-interface BrowserCrawlerOptions {
+export interface BrowserCrawlerOptions {
   executablePath?: string
   endpoint?: string
+  lookup?: HostAddressLookup
   guardRequest?: (url: string, navigation: boolean, request: RenderedPageRequest) => Promise<void>
 }
 
@@ -24,11 +26,22 @@ class RemotePlaywrightPlugin extends PlaywrightPlugin {
   }
 }
 
-/** 本机与 Server 共用页面隔离、稳定正文等待和 Crawlee 浏览器资源回收。 */
+/** 本机与 Server 共用页面隔离、SSRF 子资源拦截、稳定正文等待和浏览器池回收。 */
 export class PooledBrowserCrawler implements RenderedCrawler {
   private poolPromise?: Promise<BrowserPool<BrowserPoolOptions<PlaywrightPlugin>>>
 
   constructor(private readonly options: BrowserCrawlerOptions = {}) {}
+
+  private getPool(): Promise<BrowserPool<BrowserPoolOptions<PlaywrightPlugin>>> {
+    if (!this.poolPromise) {
+      const created = this.createPool().catch((error) => {
+        if (this.poolPromise === created) this.poolPromise = undefined
+        throw error
+      })
+      this.poolPromise = created
+    }
+    return this.poolPromise
+  }
 
   private async createPool(): Promise<BrowserPool<BrowserPoolOptions<PlaywrightPlugin>>> {
     // Playwright 必须在运行时设置受管缓存目录之后加载，否则 registry 会锁定系统默认路径。
@@ -50,15 +63,20 @@ export class PooledBrowserCrawler implements RenderedCrawler {
 
   async fetchPage(url: string, request: RenderedPageRequest = {}): Promise<CrawledPage> {
     request.signal?.throwIfAborted()
+    const originHostname = request.hostname ?? safeHostname(url)
+    await assertSafeTargetUrl(url, { originHostname, lookup: this.options.lookup })
     await this.options.guardRequest?.(url, true, request)
-    this.poolPromise ??= this.createPool()
-    const pool = await this.poolPromise
+
+    const pool = await this.getPool()
     const page: Page = await pool.newPage({ pageOptions: { acceptDownloads: false } })
     const abort = (): void => {
       void page.close().catch(() => undefined)
     }
     request.signal?.addEventListener('abort', abort, { once: true })
     const pending = new Set<Request>()
+    let outOfScopeNavigationUrl: string | undefined
+    let blockedNavigationError: Error | undefined
+
     try {
       request.signal?.throwIfAborted()
       page.setDefaultTimeout(30_000)
@@ -72,21 +90,59 @@ export class PooledBrowserCrawler implements RenderedCrawler {
       page.on('requestfailed', (item) => pending.delete(item))
       await page.route('**/*', async (route) => {
         const current = route.request()
-        const navigation = current.isNavigationRequest() && current.frame() === page.mainFrame()
+        const currentUrl = current.url()
+        const mainFrameNavigation =
+          current.isNavigationRequest() && current.frame() === page.mainFrame()
         try {
+          await assertSafeTargetUrl(currentUrl, {
+            originHostname,
+            allowBrowserInlineScheme: !current.isNavigationRequest(),
+            lookup: this.options.lookup
+          })
+          await this.options.guardRequest?.(currentUrl, current.isNavigationRequest(), request)
           if (
-            navigation &&
-            !isAllowedNavigation(current.url(), request.hostname, request.scopePath)
+            mainFrameNavigation &&
+            !isAllowedNavigation(currentUrl, request.hostname, request.scopePath)
           ) {
-            throw new Error('页面导航超出了文档库范围')
+            outOfScopeNavigationUrl ??= currentUrl
+            await route.abort('blockedbyclient').catch(() => undefined)
+            return
           }
-          await this.options.guardRequest?.(current.url(), current.isNavigationRequest(), request)
           await route.continue()
-        } catch {
+        } catch (error) {
+          if (mainFrameNavigation) {
+            blockedNavigationError ??=
+              error instanceof Error ? error : new SsrfBlockedError('页面导航被安全策略拦截')
+          }
           await route.abort('blockedbyclient').catch(() => undefined)
         }
       })
-      const response = await page.goto(url, { waitUntil: 'domcontentloaded' })
+
+      let response: Awaited<ReturnType<Page['goto']>>
+      try {
+        response = await page.goto(url, { waitUntil: 'domcontentloaded' })
+      } catch (gotoError) {
+        request.signal?.throwIfAborted()
+        if (blockedNavigationError) {
+          return {
+            url,
+            status: 0,
+            retryAfter: null,
+            errorMessage: blockedNavigationError.message,
+            nonRetryable: true
+          }
+        }
+        if (outOfScopeNavigationUrl) {
+          return {
+            url: safeNormalizeOrRaw(outOfScopeNavigationUrl),
+            status: 0,
+            retryAfter: null,
+            nonRetryable: true
+          }
+        }
+        throw gotoError
+      }
+
       const status = response?.status() ?? 0
       if (status >= 200 && status < 300) {
         await waitForStableContent(() => page.evaluate(() => document.body?.innerText ?? ''), {
@@ -111,7 +167,25 @@ export class PooledBrowserCrawler implements RenderedCrawler {
   }
 
   async close(): Promise<void> {
-    const pool = await this.poolPromise
+    const pendingPool = this.poolPromise
+    this.poolPromise = undefined
+    const pool = await pendingPool?.catch(() => undefined)
     await pool?.destroy()
+  }
+}
+
+function safeHostname(input: string): string | undefined {
+  try {
+    return new URL(input).hostname
+  } catch {
+    return undefined
+  }
+}
+
+function safeNormalizeOrRaw(input: string): string {
+  try {
+    return normalizeUrl(input)
+  } catch {
+    return input
   }
 }

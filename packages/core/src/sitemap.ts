@@ -1,5 +1,6 @@
 import { parse } from 'node-html-parser'
 import { throwIfAborted } from './abort.js'
+import { DEFAULT_TEXT_BODY_LIMIT_BYTES, readBoundedText } from './http-body.js'
 import { fetchWithRetry } from './retry.js'
 import { isUrlInScope } from './scope.js'
 import type { FetchOptions } from './types.js'
@@ -30,7 +31,7 @@ export async function discoverSitemapUrls(
   firstUrl: string,
   hostname: string,
   pageLimit: number,
-  options: Pick<FetchOptions, 'fetchImpl' | 'maxRetries' | 'sleep' | 'signal'> = {},
+  options: Pick<FetchOptions, 'fetchImpl' | 'maxRetries' | 'sleep' | 'signal' | 'lookup'> = {},
   scopePath = '/'
 ): Promise<string[]> {
   const urls: string[] = []
@@ -44,15 +45,25 @@ export async function discoverSitemapUrls(
     if (visitedSitemaps.has(sitemapUrl) || !isSameHostname(sitemapUrl, hostname)) return
     visitedSitemaps.add(sitemapUrl)
 
-    let response: Response
+    let xml: string
+    let resolvedUrl = sitemapUrl
     try {
-      response = await fetchWithRetry(sitemapUrl, options)
+      const response = await fetchWithRetry(sitemapUrl, { ...options, originHostname: hostname })
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined)
+        return
+      }
+      resolvedUrl = response.url || sitemapUrl
+      xml = await readBoundedText(response, {
+        kind: 'xml',
+        maxBytes: DEFAULT_TEXT_BODY_LIMIT_BYTES,
+        signal: options.signal
+      })
     } catch {
       throwIfAborted(options.signal)
       return
     }
-    if (!response.ok) return
-    const document = parseSitemapDocument(await response.text(), response.url || sitemapUrl)
+    const document = parseSitemapDocument(xml, resolvedUrl)
     if (!document) return
     if (document.kind === 'urlset') {
       for (const url of filterPageUrls(document.urls, hostname, scopePath, limit)) {

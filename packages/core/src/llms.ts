@@ -3,6 +3,11 @@ import { frontmatterFromMarkdown } from 'mdast-util-frontmatter'
 import { frontmatter } from 'micromark-extension-frontmatter'
 import { deriveUrlPathTitle } from '@loci/shared'
 import { throwIfAborted } from './abort.js'
+import {
+  DEFAULT_TEXT_BODY_LIMIT_BYTES,
+  NonRetryableBodyError,
+  readBoundedText
+} from './http-body.js'
 import { fetchWithRetry } from './retry.js'
 import { normalizeUrl, parsePage, runCrawlQueue } from './crawl.js'
 import { isUrlInScope } from './scope.js'
@@ -13,7 +18,7 @@ export interface LlmsEntry {
   url: string
 }
 
-type LlmsFetchOptions = Pick<FetchOptions, 'fetchImpl' | 'signal'>
+type LlmsFetchOptions = Pick<FetchOptions, 'fetchImpl' | 'signal' | 'originHostname' | 'lookup'>
 
 interface MarkdownNode {
   type: string
@@ -79,14 +84,20 @@ export async function discoverLlmsEntries(
   options: LlmsFetchOptions = {}
 ): Promise<LlmsEntry[]> {
   try {
+    const fetchOptions: LlmsFetchOptions = { ...options, originHostname: hostname }
     const llmsUrl = new URL('/llms.txt', firstUrl).toString()
-    const response = await fetchLlmsFile(llmsUrl, options)
-    if (!response.ok) return []
-    const manifestUrl = normalizeUrl(response.url || llmsUrl)
-    const entries = parseLlmsTxt(await response.text(), manifestUrl, hostname, scopePath, pageLimit)
-    return expandLlmsManifests(entries, hostname, scopePath, pageLimit, options, {
+    const manifest = await readLlmsManifest(llmsUrl, fetchOptions)
+    if (!manifest) return []
+    const entries = parseLlmsTxt(
+      manifest.text,
+      manifest.manifestUrl,
+      hostname,
+      scopePath,
+      pageLimit
+    )
+    return expandLlmsManifests(entries, hostname, scopePath, pageLimit, fetchOptions, {
       depth: 0,
-      visited: new Set([manifestUrl])
+      visited: new Set([manifest.manifestUrl])
     })
   } catch {
     throwIfAborted(options.signal)
@@ -119,16 +130,15 @@ async function expandLlmsManifests(
 
     state.visited.add(entry.url)
     try {
-      const response = await fetchLlmsFile(entry.url, options)
-      if (!response.ok) {
+      const manifest = await readLlmsManifest(entry.url, options)
+      if (!manifest) {
         expanded.push(entry)
         continue
       }
-      const manifestUrl = normalizeUrl(response.url || entry.url)
-      state.visited.add(manifestUrl)
+      state.visited.add(manifest.manifestUrl)
       const nestedEntries = parseLlmsTxt(
-        await response.text(),
-        manifestUrl,
+        manifest.text,
+        manifest.manifestUrl,
         hostname,
         scopePath,
         Number.POSITIVE_INFINITY
@@ -153,6 +163,34 @@ async function expandLlmsManifests(
     }
   }
   return expanded.slice(0, limit)
+}
+
+/** 拦截 SPA History fallback 返回的 HTML 软 404，防止误判为有效 llms.txt。 */
+async function readLlmsManifest(
+  url: string,
+  options: LlmsFetchOptions
+): Promise<{ manifestUrl: string; text: string } | undefined> {
+  const response = await fetchLlmsFile(url, options)
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    return undefined
+  }
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+  if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+    await response.body?.cancel().catch(() => undefined)
+    return undefined
+  }
+  const text = await readBoundedText(response, {
+    kind: 'markdown',
+    maxBytes: DEFAULT_TEXT_BODY_LIMIT_BYTES,
+    signal: options.signal
+  })
+  if (looksLikeHtmlDocument(text)) return undefined
+  return { manifestUrl: normalizeUrl(response.url || url), text }
+}
+
+function looksLikeHtmlDocument(body: string): boolean {
+  return /^\s*<!?(?:doctype|html)\b/iu.test(body)
 }
 
 function isLlmsManifest(input: string): boolean {
@@ -200,12 +238,27 @@ export async function fetchMarkdownPage(
   const response = await fetchLlmsFile(entry.url, options)
   throwIfAborted(options.signal)
   const url = normalizeUrl(response.url || entry.url)
-  if (!response.ok)
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
     return { url, status: response.status, retryAfter: response.headers.get('retry-after') }
-  const body = await response.text()
+  }
+  let body: string
+  try {
+    body = await readBoundedText(response, {
+      kind: 'markdown',
+      maxBytes: DEFAULT_TEXT_BODY_LIMIT_BYTES,
+      signal: options.signal
+    })
+  } catch (error) {
+    throwIfAborted(options.signal)
+    if (error instanceof NonRetryableBodyError) {
+      return { url, status: response.status, errorMessage: error.message, nonRetryable: true }
+    }
+    throw error
+  }
   const markdown = normalizeMarkdown(body)
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
-  if (contentType.includes('text/html') && /^\s*<!?(?:doctype|html)\b/iu.test(body)) {
+  if (contentType.includes('text/html') && looksLikeHtmlDocument(body)) {
     return { url, status: response.status, page: parsePage(body, url) }
   }
   return {
@@ -220,27 +273,52 @@ export async function fetchMarkdownPage(
   }
 }
 
-/** llms.txt 是权威清单；只抓取清单中的 Markdown，不再递归发现页面。 */
-export function crawlLlmsSource(
+/** llms.txt 是权威清单；只抓取清单中的条目，不跟随 HTML 内链，并清理已从清单移除的旧文档。 */
+export async function crawlLlmsSource(
   options: HttpCrawlOptions,
   entries: readonly LlmsEntry[]
 ): Promise<CrawlProgress> {
-  const selectedEntries = entries.slice(0, options.pageLimit)
-  const first = selectedEntries[0]
+  const candidateEntries = entries.slice(0, options.pageLimit + 1)
+  const first = candidateEntries[0]
   if (!first) throw new Error('llms.txt 没有可收录的页面')
+  const selectedEntries = candidateEntries.slice(0, options.pageLimit)
   const entryByUrl = new Map(selectedEntries.map((entry) => [entry.url, entry]))
-  return runCrawlQueue({
+  const activeUrls = new Set(selectedEntries.map((entry) => normalizeUrl(entry.url)))
+
+  const progress = await runCrawlQueue({
     ...options,
     concurrency: options.concurrency ?? 9,
     firstUrl: first.url,
     firstNodeId: options.firstNodeId ?? options.firstUrl,
     initialUrls: [],
     fetchMode: 'http',
-    sitemapUrls: selectedEntries.slice(1).map((entry) => entry.url),
+    followPageLinks: false,
+    sitemapUrls: candidateEntries.slice(1).map((entry) => entry.url),
+    onDocument: async (document) => {
+      activeUrls.add(normalizeUrl(document.url))
+      await options.onDocument(document)
+    },
     fetchPage: (url) =>
       fetchMarkdownPage(entryByUrl.get(url) ?? { title: new URL(url).pathname, url }, {
         fetchImpl: options.fetch,
+        lookup: options.lookup,
+        originHostname: options.hostname,
         signal: options.signal
       })
   })
+
+  for (const previousUrl of options.initialUrls ?? []) {
+    try {
+      const normalized = normalizeUrl(previousUrl)
+      if (!activeUrls.has(normalized)) {
+        await options.onDuplicate?.({ url: normalized, duplicateOf: first.url })
+      }
+    } catch {
+      // 忽略无法规范化的历史地址（例如旧版 OpenAPI 锚点）。
+    }
+  }
+
+  return entries.length > options.pageLimit && !progress.limitReached
+    ? { ...progress, limitReached: true }
+    : progress
 }

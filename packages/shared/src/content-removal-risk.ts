@@ -33,15 +33,27 @@ export function getDocumentContentRemovalRisk(
   current: DocumentContentLocation,
   next: DocumentContentLocation
 ): DocumentContentRemovalRisk | null {
+  const currentRepository = parseGithubRepositoryUrl(current.url)
   const nextRepository = parseGithubRepositoryUrl(next.url)
   const sourceChanged =
     current.kind !== next.kind ||
-    new URL(current.url).hostname !== new URL(next.url).hostname ||
-    (next.kind === 'github' && current.url !== nextRepository?.url)
+    readHostname(current.url) !== readHostname(next.url) ||
+    (next.kind === 'github' &&
+      (!currentRepository ||
+        !nextRepository ||
+        currentRepository.identity !== nextRepository.identity))
   if (sourceChanged) return 'source_changed'
   if (!scopePathContains(next.scopePath, current.scopePath)) return 'scope_narrowed'
 
   const nextExclusion = next.excludePathPattern?.trim() || null
   const currentExclusion = current.excludePathPattern?.trim() || null
   return nextExclusion !== null && nextExclusion !== currentExclusion ? 'exclusion_changed' : null
+}
+
+function readHostname(input: string): string | null {
+  try {
+    return new URL(input).hostname.toLowerCase()
+  } catch {
+    return null
+  }
 }

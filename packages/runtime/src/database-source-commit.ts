@@ -26,6 +26,10 @@ export function writeCrawlDocuments(
   const incoming = commit.documents.filter(
     (doc) => !manualUrls.has(doc.url) && !(doc.relativePath && manualPaths.has(doc.relativePath))
   )
+  const releaseConflictingPath = database.prepare(
+    'UPDATE documents SET relative_path = NULL WHERE source_id = ? AND manual = 0 AND relative_path = ? AND url != ?'
+  )
+
   if (commit.replaceAll) {
     // 保留同 URL 的文档 ID，以及单页补抓时暂时不可用的旧正文。
     const urls = new Set(incoming.map((doc) => doc.url))
@@ -41,14 +45,27 @@ export function writeCrawlDocuments(
       .where(and(eq(documents.sourceId, id), eq(documents.manual, 0)))
       .all()
     for (const row of previous) if (!urls.has(row.url)) deleteStoredDocument(database, id, row.url)
-    // 快照可能互换逻辑路径，先批量释放即将变化的路径再统一写入。
+    // 快照可能互换逻辑路径或与保留的显式页冲突，先批量释放即将变化的路径再统一写入。
     const reset = database.prepare(
       'UPDATE documents SET relative_path = NULL WHERE source_id = ? AND url = ? AND relative_path IS NOT ?'
     )
-    for (const doc of incoming) reset.run(id, doc.url, doc.relativePath ?? null)
+    for (const doc of incoming) {
+      reset.run(id, doc.url, doc.relativePath ?? null)
+      if (doc.relativePath) releaseConflictingPath.run(id, doc.relativePath, doc.url)
+    }
   } else {
-    for (const url of new Set(commit.deletedUrls))
+    const staleOpenApiRows = database
+      .prepare(
+        "SELECT url FROM documents WHERE source_id = ? AND manual = 0 AND url LIKE '%#loci-openapi=%'"
+      )
+      .all(id) as unknown as Array<{ url: string }>
+    const urlsToDelete = new Set([...commit.deletedUrls, ...staleOpenApiRows.map((row) => row.url)])
+    for (const url of urlsToDelete) {
       if (!manualUrls.has(url)) deleteStoredDocument(database, id, url)
+    }
+    for (const doc of incoming) {
+      if (doc.relativePath) releaseConflictingPath.run(id, doc.relativePath, doc.url)
+    }
   }
   for (const doc of incoming) storeDocument(database, doc)
 }

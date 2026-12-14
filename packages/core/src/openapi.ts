@@ -1,7 +1,13 @@
+import { createPathExclusionMatcher } from '@loci/shared'
 import { throwIfAborted } from './abort.js'
-import { isImmediateStaticHostname } from './crawl.js'
-import { createOpenApiDocumentProjection } from './openapi-documents.js'
+import { OPENAPI_JSON_BODY_LIMIT_BYTES, readBoundedText } from './http-body.js'
+import {
+  createOpenApiDocumentProjection,
+  type ProjectedOpenApiDocument
+} from './openapi-documents.js'
 import { objectValue, stringValue } from './openapi-values.js'
+import { isImmediateStaticHostname } from './page-parser.js'
+import { fetchWithRetry } from './retry.js'
 import type {
   CrawlFailure,
   CrawlNode,
@@ -22,6 +28,7 @@ export interface OpenApiEntry {
 
 interface OpenApiFetchOptions {
   fetchImpl?: FetchOptions['fetchImpl']
+  lookup?: FetchOptions['lookup']
   signal?: AbortSignal
 }
 
@@ -61,6 +68,33 @@ export function looksLikeOpenApiDocumentationUrl(input: string): boolean {
   } catch {
     return false
   }
+}
+
+export function toOpenApiLogicalUrl(baseUrl: string, relativePath: string): string {
+  const encoded = relativePath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return new URL(`/${encoded}`, baseUrl).toString()
+}
+
+export function hasSurvivingOpenApiDocuments(
+  entries: readonly OpenApiEntry[],
+  baseUrl: string,
+  excludePathPattern?: string | null
+): boolean {
+  if (!entries.length) return false
+  const isExcluded = createPathExclusionMatcher(excludePathPattern)
+  if (!isExcluded) return true
+  const specEntries = entries.filter((entry) => !isExcluded(entry.url))
+  if (!specEntries.length) return false
+  for (const doc of createOpenApiDocumentProjection(specEntries).documents) {
+    if (!isExcluded(doc.url) && !isExcluded(toOpenApiLogicalUrl(baseUrl, doc.relativePath))) {
+      return true
+    }
+  }
+  return false
 }
 
 /** GitHub/GitLab Pages 之后、普通网页之前发现同 hostname 的 OpenAPI JSON。 */
@@ -118,30 +152,48 @@ export async function discoverOpenApiEntries(
   return [...(configuredEntries.size ? configuredEntries : fallbackEntries).values()]
 }
 
-/** OpenAPI 规范是权威来源；转换后不再递归发现网页。 */
+/** OpenAPI 规范是权威来源；按派生出的 Markdown 篇数实施页数上限，转换后不再递归发现网页。 */
 export async function crawlOpenApiSource(
   options: HttpCrawlOptions,
   entries: readonly OpenApiEntry[]
 ): Promise<CrawlProgress> {
-  const selected = entries.slice(0, options.pageLimit)
-  if (!selected.length) throw new Error('没有可收录的 OpenAPI 文档')
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
+  const specEntries = isExcluded ? entries.filter((entry) => !isExcluded(entry.url)) : entries
+  if (!specEntries.length) throw new Error('没有可收录的 OpenAPI 文档')
 
-  const projection = createOpenApiDocumentProjection(selected)
+  const projection = createOpenApiDocumentProjection(specEntries)
+  let totalProjected: number
+  let projectedDocuments: Iterable<ProjectedOpenApiDocument>
+  if (isExcluded) {
+    const filtered = [...projection.documents].filter(
+      (doc) =>
+        !isExcluded(doc.url) && !isExcluded(toOpenApiLogicalUrl(options.firstUrl, doc.relativePath))
+    )
+    totalProjected = filtered.length
+    projectedDocuments = filtered
+  } else {
+    totalProjected = projection.total
+    projectedDocuments = projection.documents
+  }
+
+  const queued = Math.min(totalProjected, options.pageLimit)
+  if (!queued) throw new Error('没有可收录的 OpenAPI 文档')
+
   const crawledAt = new Date().toISOString()
   const documents: CrawledDocument[] = []
-
   const progress: CrawlProgress = {
-    queued: projection.total,
+    queued,
     processed: 0,
     succeeded: 0,
     failed: 0,
-    limitReached: entries.length > selected.length
+    limitReached: totalProjected > options.pageLimit
   }
   const failures: CrawlFailure[] = []
   const rootId = options.firstNodeId ?? options.firstUrl
 
   let index = 0
-  for (const projected of projection.documents) {
+  for (const projected of projectedDocuments) {
+    if (index >= options.pageLimit) break
     const document: CrawledDocument = {
       ...projected,
       language: 'und',
@@ -258,7 +310,7 @@ async function fetchJsonBatch(
   hostname: string,
   options: OpenApiFetchOptions
 ): Promise<FetchedJson[]> {
-  const settled = await Promise.allSettled(urls.map((url) => fetchJson(url, options)))
+  const settled = await Promise.allSettled(urls.map((url) => fetchJson(url, hostname, options)))
   throwIfAborted(options.signal)
   return settled.flatMap((result) => {
     if (result.status !== 'fulfilled' || !result.value) return []
@@ -274,16 +326,29 @@ async function fetchJsonBatch(
 
 async function fetchJson(
   url: string,
+  hostname: string,
   options: OpenApiFetchOptions
 ): Promise<FetchedJson | undefined> {
   try {
-    const response = await (options.fetchImpl ?? fetch)(url, {
-      redirect: 'follow',
+    const response = await fetchWithRetry(url, {
+      fetchImpl: options.fetchImpl,
+      lookup: options.lookup,
+      originHostname: hostname,
       signal: options.signal,
+      maxRetries: 0,
+      timeoutMs: 30_000,
       headers: { accept: 'application/json, application/vnd.oai.openapi+json' }
     })
-    if (!response.ok) return undefined
-    const value: unknown = JSON.parse(await response.text())
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return undefined
+    }
+    const text = await readBoundedText(response, {
+      kind: 'json',
+      maxBytes: OPENAPI_JSON_BODY_LIMIT_BYTES,
+      signal: options.signal
+    })
+    const value: unknown = JSON.parse(text)
     return { requestedUrl: url, url: withoutHash(response.url || url), value }
   } catch {
     throwIfAborted(options.signal)

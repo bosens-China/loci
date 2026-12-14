@@ -26,10 +26,11 @@ import { LocalBrowserCrawler, type BrowserInstallPrompt } from './browser-crawle
 import { BrowserManager } from './browser-manager.js'
 import { resolveLociCacheDir, resolveLociDataDir } from './data-path.js'
 import {
-  acquireCrawlRuntimeLock,
   acquireDatabaseWriteRuntimeLock,
   acquireMaintenanceRuntimeLock,
+  acquireSourceEditRuntimeLock,
   hasActiveCrawlLocks,
+  readCrawlRuntimeLock,
   readRuntimeLock
 } from './runtime-lock.js'
 import { createLocalSourceCrawlRunner, type LocalCrawlState } from './local-source-crawl-runner.js'
@@ -93,7 +94,7 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
     if (maintenance) throw new Error(`数据库正在由${maintenance.owner}维护，请稍后重试`)
   }
   const mutateSource = <T>(sourceId: string, label: string, action: () => T): T => {
-    const lock = acquireCrawlRuntimeLock(dataDir, sourceId, `${owner} ${label}`)
+    const lock = acquireSourceEditRuntimeLock(dataDir, sourceId, `${owner} ${label}`)
     try {
       return action()
     } finally {
@@ -208,10 +209,16 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
     track(
       crawlTasks.run(
         sourceId,
-        (reportProgress) =>
-          runOnce(sourceId, reportProgress, onBrowserMissing, lifetime(signal), additionalUrls),
+        (reportProgress, sharedSignal) =>
+          runOnce(
+            sourceId,
+            reportProgress,
+            onBrowserMissing,
+            lifetime(sharedSignal),
+            additionalUrls
+          ),
         onProgress,
-        lifetime(signal),
+        signal,
         crawlRequestKey('sync', additionalUrls)
       )
     )
@@ -244,13 +251,20 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
     fetchPages: (sourceId, urls, onBrowserMissing, signal, onProgress) => {
       assertWritable()
       return track(
-        runExplicitPageFetch(
-          { database, browser, dataDir, owner, activePages, detached: options.detachedCrawl },
+        crawlTasks.run(
           sourceId,
-          urls,
-          onBrowserMissing,
-          lifetime(signal),
-          onProgress
+          (reportProgress, sharedSignal) =>
+            runExplicitPageFetch(
+              { database, browser, dataDir, owner, activePages, detached: options.detachedCrawl },
+              sourceId,
+              urls,
+              onBrowserMissing,
+              lifetime(sharedSignal),
+              reportProgress
+            ),
+          onProgress,
+          signal,
+          crawlRequestKey('pages', urls)
         )
       )
     },
@@ -289,12 +303,13 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
       Boolean(
         crawlTasks.isRunning(sourceId) ||
         states.get(sourceId)?.running ||
-        readRuntimeLock(dataDir, `crawl-${sourceId}`)
+        activePages.get(sourceId)?.status === 'running' ||
+        readCrawlRuntimeLock(dataDir, sourceId)
       ),
     getCrawlState: (sourceId) => {
       const local = states.get(sourceId)
       if (local?.running) return local
-      if (!readRuntimeLock(dataDir, `crawl-${sourceId}`)) return local
+      if (!readCrawlRuntimeLock(dataDir, sourceId)) return local
       const active = database.getActiveCrawlRun(sourceId)
       return active ? crawlRunState(active) : local
     },

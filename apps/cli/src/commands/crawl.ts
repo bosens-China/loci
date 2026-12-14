@@ -2,6 +2,9 @@ import { normalizeUrl } from '@loci/core'
 import { CrawlCancelledError, SourceContentRemovalRequired, inspectSource } from '@loci/runtime'
 import {
   getSourcePatchContentRemovalRisk,
+  isGithubRepositoryUrl,
+  normalizeExcludePathPattern,
+  normalizeScopePath,
   type CrawlProgress,
   type DocumentSource,
   type FetchMode
@@ -54,16 +57,26 @@ function crawlOptions(command: Command): Command {
 }
 
 function patch(opts: CrawlOptions) {
+  const scopePath = opts.scope !== undefined ? normalizeScopePath(opts.scope) : undefined
+  const excludePathPattern =
+    opts.exclude !== undefined ? normalizeExcludePathPattern(opts.exclude) : undefined
   return {
     ...(opts.category !== undefined && { category: opts.category.trim() || null }),
     ...(opts.version !== undefined && { version: opts.version.trim() || null }),
     ...(opts.name !== undefined && { name: opts.name }),
-    ...(opts.scope !== undefined && { scopePath: opts.scope }),
-    ...(opts.exclude !== undefined && { excludePathPattern: opts.exclude }),
+    ...(scopePath !== undefined && { scopePath }),
+    ...(excludePathPattern !== undefined && { excludePathPattern }),
     ...(opts.httpConcurrency !== undefined && { httpConcurrency: opts.httpConcurrency }),
     ...(opts.browserConcurrency !== undefined && { browserConcurrency: opts.browserConcurrency }),
     ...(opts.pageLimit !== undefined && { pageLimit: opts.pageLimit }),
     ...(opts.mode !== undefined && { mode: opts.mode })
+  }
+}
+
+function assertRequestExecutable({ source, pages }: CrawlRequest): void {
+  if (source.readOnly) throw new CliError('文档库只读', 2)
+  if (pages && source.kind !== 'web') {
+    throw new CliError('指定页面抓取仅支持本地网页文档源', 2)
   }
 }
 
@@ -74,10 +87,17 @@ async function execute(
   signal: AbortSignal
 ) {
   const changes = patch(opts)
+  if (requests.length === 1) {
+    assertRequestExecutable(requests[0]!)
+    for (const url of requests[0]!.pages ?? []) normalizeUrl(url)
+  }
   const needsConfirmation = opts.yes
     ? []
     : requests.filter(
-        ({ source }) => !source.readOnly && getSourcePatchContentRemovalRisk(source, changes)
+        ({ source, pages }) =>
+          !source.readOnly &&
+          !(pages && source.kind !== 'web') &&
+          getSourcePatchContentRemovalRisk(source, changes)
       )
   if (needsConfirmation.length)
     await confirmWrite(
@@ -87,11 +107,10 @@ async function execute(
   const allowed = (source: DocumentSource) => opts.yes === true || confirmed.has(source.id)
   if (!opts.wait) {
     const rows = await Promise.allSettled(
-      requests.map(async ({ source, ...target }) => {
+      requests.map(async (req) => {
+        const { source, ...target } = req
         signal.throwIfAborted()
-        if (source.readOnly) throw new CliError('文档库只读', 2)
-        if (target.pages && source.kind !== 'web')
-          throw new CliError('指定页面抓取仅支持本地网页文档源', 2)
+        assertRequestExecutable(req)
         for (const url of target.pages ?? []) normalizeUrl(url)
         const { id: libraryId, name } = runtime.patchSource(source.id, changes, allowed(source))
         const started = await launchCrawl(runtime, libraryId, target)
@@ -128,7 +147,8 @@ async function execute(
     return
   }
   const results = await Promise.all(
-    requests.map(async ({ source, pages, additionalUrls }) => {
+    requests.map(async (req) => {
+      const { source, pages, additionalUrls } = req
       let latest: CrawlProgress | undefined
       const previousFailures = new Map<string, string>()
       function progress(p: CrawlProgress) {
@@ -140,7 +160,8 @@ async function execute(
       }
       try {
         signal.throwIfAborted()
-        if (source.readOnly) throw new Error('文档库只读')
+        assertRequestExecutable(req)
+        for (const url of pages ?? []) normalizeUrl(url)
         runtime.patchSource(source.id, changes, allowed(source))
         let done: CrawlProgress
         if (pages) {
@@ -243,6 +264,15 @@ export function registerCrawlCommands(program: Command): void {
             )
             return
           }
+          const changes = patch(opts)
+          if (opts.pages) {
+            for (const url of urls) {
+              normalizeUrl(url)
+              if (opts.to === undefined && isGithubRepositoryUrl(url)) {
+                throw new CliError('指定页面抓取仅支持本地网页文档源', 2)
+              }
+            }
+          }
           await withRuntime(async (runtime) => {
             if (opts.to !== undefined)
               return execute(
@@ -253,7 +283,7 @@ export function registerCrawlCommands(program: Command): void {
               )
             const grouped = new Map<string, CrawlRequest>()
             for (const url of urls) {
-              const input = { url, ...patch(opts) }
+              const input = { url, ...changes }
               const source = await createCrawlSource(runtime, input, opts.yes)
               const request: CrawlRequest = grouped.get(source.id) ?? {
                 source,

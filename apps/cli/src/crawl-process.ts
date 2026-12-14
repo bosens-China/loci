@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import {
   acquireRuntimeLock,
   crawlRequestKey,
+  isEditRuntimeLock,
+  readCrawlRuntimeLock,
   readRuntimeLock,
   requestCrawlCancellation,
-  RuntimeLockedError
+  RuntimeLockedError,
+  waitForCrawlLockRelease
 } from '@loci/runtime'
 import { withCancellation, withRuntime } from './command-runtime.js'
 import { errorMessage } from './errors.js'
@@ -30,7 +33,7 @@ async function observeRun(runtime: CliRuntime, id: string, runId: string, reques
         throw new RuntimeLockedError('文档库已有其他抓取正在运行，完成后可重新提交', null)
       return runId
     }
-    if (readRuntimeLock(runtime.dataDir, `crawl-${id}`)?.crawlRunId !== runId) {
+    if (readCrawlRuntimeLock(runtime.dataDir, id)?.crawlRunId !== runId) {
       if (runtime.database.getCrawlRun(runId)) continue
       throw new Error('抓取进程在登记运行记录前退出')
     }
@@ -46,7 +49,7 @@ export async function launchCrawl(runtime: CliRuntime, id: string, target: Crawl
     ? crawlRequestKey('pages', target.pages)
     : crawlRequestKey('sync', target.additionalUrls)
   const previous = runtime.database.getLatestCrawlRun(id)?.id
-  const active = readRuntimeLock(runtime.dataDir, `crawl-${id}`)?.crawlRunId
+  const active = readCrawlRuntimeLock(runtime.dataDir, id)?.crawlRunId
   if (active) return { reused: true, runId: await observeRun(runtime, id, active, requestKey) }
   const deadline = Date.now() + startupTimeout
   let lock
@@ -59,7 +62,10 @@ export async function launchCrawl(runtime: CliRuntime, id: string, target: Crawl
     }
   }
   try {
-    const holder = readRuntimeLock(runtime.dataDir, `crawl-${id}`)
+    if (isEditRuntimeLock(readRuntimeLock(runtime.dataDir, `crawl-${id}`))) {
+      await waitForCrawlLockRelease(runtime.dataDir, id)
+    }
+    const holder = readCrawlRuntimeLock(runtime.dataDir, id)
     if (holder?.crawlRunId)
       return { reused: true, runId: await observeRun(runtime, id, holder.crawlRunId, requestKey) }
     const latest = runtime.database.getLatestCrawlRun(id)
@@ -135,10 +141,18 @@ export async function runCrawlWorker([id, mode, ...urls]: string[]) {
         const ready = () => {
           if (!sent) notify({ runId: runtime.database.getActiveCrawlRun(id)?.id })
         }
-        try {
+        const executeWorkerCrawl = async () => {
           if (mode === '--pages') await runtime.fetchPages(id, urls, undefined, signal, ready)
           else await runtime.crawlSource(id, ready, undefined, signal, urls)
+        }
+        try {
+          await executeWorkerCrawl()
         } catch (error) {
+          if (error instanceof RuntimeLockedError && isEditRuntimeLock(error.record)) {
+            await waitForCrawlLockRelease(runtime.dataDir, id, signal)
+            await executeWorkerCrawl()
+            return
+          }
           if (!(error instanceof RuntimeLockedError) || !error.record?.crawlRunId) throw error
           const key = crawlRequestKey(mode === '--pages' ? 'pages' : 'sync', urls)
           notify({
@@ -156,8 +170,7 @@ export async function runCrawlWorker([id, mode, ...urls]: string[]) {
 }
 
 export async function cancelCrawl(runtime: CliRuntime, libraryId: string) {
-  const key = `crawl-${libraryId}`
-  const record = readRuntimeLock(runtime.dataDir, key)
+  const record = readCrawlRuntimeLock(runtime.dataDir, libraryId)
   const runId = record?.crawlRunId
   const latest = () => runtime.getLibraryCrawlStatus(libraryId)?.status ?? 'idle'
   if (!runId) {

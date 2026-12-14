@@ -1,12 +1,8 @@
-const allowedProtocols = new Set(['http:', 'https:'])
+import { normalizeScopePath } from '@loci/shared'
 
-/** 统一收录路径，根路径始终表示整个站点。 */
-export function normalizeScopePath(input: string): string {
-  const value = input.trim() || '/'
-  if (!value.startsWith('/')) throw new Error('收录范围必须是站点内路径')
-  const pathname = new URL(value, 'https://loci.invalid').pathname
-  return pathname === '/' ? '/' : pathname.replace(/\/+$/u, '')
-}
+export { normalizeScopePath }
+
+const allowedProtocols = new Set(['http:', 'https:'])
 
 /** 使用路径段边界判断 URL 是否处于文档源的收录范围。 */
 export function isUrlInScope(input: string, hostname: string, scopePath = '/'): boolean {

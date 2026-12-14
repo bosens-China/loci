@@ -109,6 +109,21 @@ export function createMutationDatabase(sqlite: DatabaseSync, db: LociDrizzleData
             return previous.id
           throw new Error('该 URL 的文档已存在')
         }
+        const pathConflict = db
+          .select()
+          .from(documents)
+          .where(and(eq(documents.sourceId, sourceId), eq(documents.relativePath, relativePath)))
+          .get()
+        if (pathConflict) {
+          if (
+            pathConflict.manual === 1 &&
+            pathConflict.title === title &&
+            pathConflict.markdown === markdown &&
+            pathConflict.language === language
+          )
+            return pathConflict.id
+          throw new Error('该路径的文档已存在')
+        }
         const id = randomUUID()
         db.insert(documents)
           .values({

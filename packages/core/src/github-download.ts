@@ -72,8 +72,10 @@ async function requestGithubJson(
   fetchImpl: typeof fetch,
   signal?: AbortSignal
 ): Promise<unknown> {
-  const response = await fetchWithTimeout(url, fetchImpl, {
-    signal,
+  const timeout = AbortSignal.timeout(githubConnectTimeoutMs)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = await fetchImpl(url, {
+    signal: combined,
     headers: {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'Loci'
@@ -101,7 +103,7 @@ async function downloadToFile(
   const url = `https://codeload.github.com/${owner}/${repo}/zip/${encodeURIComponent(revision)}`
   const controller = new AbortController()
   const combinedSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-  const response = await fetchWithTimeout(url, fetchImpl, { signal: combinedSignal })
+  const response = await fetchWithConnectTimeout(url, fetchImpl, { signal: combinedSignal })
   if (!response.ok || !response.body)
     throw new Error(`下载 GitHub ZIP 失败：HTTP ${response.status}`)
   const declaredLength = Number(response.headers.get('content-length'))
@@ -151,14 +153,25 @@ function archiveLimitError(revision: string, limitBytes: number): GithubLimitErr
   )
 }
 
-async function fetchWithTimeout(
+/** 仅在建立连接并收到响应头前实施 30 秒超时，避免持续传输中的大体积 ZIP 被误中断。 */
+async function fetchWithConnectTimeout(
   url: string,
   fetchImpl: typeof fetch,
   init: RequestInit
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(githubConnectTimeoutMs)
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
-  return fetchImpl(url, { ...init, signal })
+  const connectController = new AbortController()
+  const timer = setTimeout(
+    () => connectController.abort(new Error('连接 GitHub 下载服务超时')),
+    githubConnectTimeoutMs
+  )
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, connectController.signal])
+    : connectController.signal
+  try {
+    return await fetchImpl(url, { ...init, signal })
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

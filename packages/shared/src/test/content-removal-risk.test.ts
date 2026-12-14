@@ -31,11 +31,17 @@ describe('正文删除风险', () => {
     expect(getDocumentContentRemovalRisk(documentLocation, next)).toBe(expected)
   })
 
-  it('清空已有排除规则不会误报为正文删除', () => {
+  it('清空已有排除规则或仅改变 GitHub 仓库大小写不会误报为正文删除', () => {
     expect(
       getDocumentContentRemovalRisk(
         { ...documentLocation, excludePathPattern: '^/docs/legacy' },
         documentLocation
+      )
+    ).toBeNull()
+    expect(
+      getDocumentContentRemovalRisk(
+        { kind: 'github', url: 'https://github.com/vuejs/docs', scopePath: '/' },
+        { kind: 'github', url: 'https://github.com/VueJS/Docs/tree/main/src', scopePath: '/' }
       )
     ).toBeNull()
   })

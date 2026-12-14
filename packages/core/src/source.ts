@@ -5,20 +5,19 @@ import {
   type ResolvedSourceDiscovery,
   type SourceKind
 } from '@loci/shared'
-import {
-  crawlHttpSource,
-  fetchHttpPage,
-  getHostname,
-  isImmediateStaticHostname,
-  normalizeUrl
-} from './crawl.js'
+import { crawlHttpSource, fetchHttpPage, isImmediateStaticHostname, normalizeUrl } from './crawl.js'
 import { throwIfAborted } from './abort.js'
 import { crawlLlmsSource, discoverLlmsEntries } from './llms.js'
 import { crawlGithubSource } from './github-source.js'
 import type { GithubBlockedState } from './github-limits.js'
 import { selectFetchMode } from './mode.js'
-import { crawlOpenApiSource, discoverOpenApiEntries } from './openapi.js'
+import {
+  crawlOpenApiSource,
+  discoverOpenApiEntries,
+  hasSurvivingOpenApiDocuments
+} from './openapi.js'
 import { crawlRenderedSource, fetchCrawledPageWithRetry, type RenderedCrawler } from './rendered.js'
+import { isUrlInScope } from './scope.js'
 import type { CrawledPage, CrawlProgress, HttpCrawlOptions } from './types.js'
 
 export type SourceFetchMode = 'auto' | 'http' | 'browser'
@@ -91,14 +90,18 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
     await options.onResolved?.(resolution)
     return { progress: result.progress, resolution }
   }
+
   reportDiscoveryStage(options, '正在检查 llms.txt 文档清单')
-  const llmsEntries = await discoverLlmsEntries(
+  const llmsDiscoveryLimit =
+    (options.excludePathPattern ? DOCUMENT_SOURCE_LIMITS.pageLimit.max : options.pageLimit) + 1
+  const discoveredLlms = await discoverLlmsEntries(
     options.firstUrl,
     options.hostname,
     scopePath,
-    options.excludePathPattern ? DOCUMENT_SOURCE_LIMITS.pageLimit.max : options.pageLimit,
-    { fetchImpl: options.fetch, signal: options.signal }
+    llmsDiscoveryLimit,
+    { fetchImpl: options.fetch, lookup: options.lookup, signal: options.signal }
   )
+  const llmsEntries = filterExcludedEntries(discoveredLlms, options.excludePathPattern)
   if (llmsEntries.length) {
     const resolution: SourceResolution = {
       firstUrl: options.firstUrl,
@@ -113,7 +116,7 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
         concurrency: options.httpConcurrency ?? 9,
         firstNodeId: options.firstNodeId ?? options.firstUrl
       }),
-      filterExcludedEntries(llmsEntries, options.excludePathPattern)
+      llmsEntries
     )
     return { progress, resolution }
   }
@@ -122,9 +125,12 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
     reportDiscoveryStage(options, '正在查找 OpenAPI 规范')
     const openApiEntries = await discoverOpenApiEntries(options.firstUrl, options.hostname, {
       fetchImpl: options.fetch,
+      lookup: options.lookup,
       signal: options.signal
     })
-    if (openApiEntries.length) {
+    if (
+      hasSurvivingOpenApiDocuments(openApiEntries, options.firstUrl, options.excludePathPattern)
+    ) {
       const resolution: SourceResolution = {
         firstUrl: options.firstUrl,
         hostname: options.hostname,
@@ -138,7 +144,7 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
           concurrency: options.httpConcurrency ?? 9,
           firstNodeId: options.firstNodeId ?? options.firstUrl
         }),
-        filterExcludedEntries(openApiEntries, options.excludePathPattern)
+        openApiEntries
       )
       return { progress, resolution }
     }
@@ -147,12 +153,18 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
   reportDiscoveryStage(options, '正在检测页面抓取方式')
   const selected = await probeSourcePage(options)
   throwIfAborted(options.signal)
-  const firstUrl = normalizeUrl(selected.firstPage.url || options.firstUrl)
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
+  const candidateFirstUrl = safeNormalizeUrl(selected.firstPage.url)
+  const redirectInScope =
+    candidateFirstUrl !== undefined &&
+    isUrlInScope(candidateFirstUrl, options.hostname, scopePath) &&
+    !isExcluded?.(candidateFirstUrl)
+  const firstUrl = redirectInScope ? candidateFirstUrl : normalizeUrl(options.firstUrl)
   const resolution: SourceResolution = {
     firstUrl,
-    hostname: getHostname(firstUrl),
+    hostname: options.hostname,
     fetchMode: selected.fetchMode,
-    iconUrl: selected.firstPage.page?.iconUrl ?? null,
+    iconUrl: redirectInScope ? (selected.firstPage.page?.iconUrl ?? null) : null,
     discovery: 'pages'
   }
   await options.onResolved?.(resolution)
@@ -204,12 +216,14 @@ export async function probeSourcePage(options: SourceCrawlOptions): Promise<{
     fetchBrowserEntry(options)
   ])
   throwIfAborted(options.signal)
-  return selectAutoResult(httpResult, browserResult)
+  return selectAutoResult(httpResult, browserResult, options)
 }
 
 function fetchHttpEntry(options: SourceCrawlOptions): Promise<CrawledPage> {
   return fetchHttpPage(options.firstUrl, {
     fetchImpl: options.fetch,
+    lookup: options.lookup,
+    originHostname: options.hostname,
     maxRetries: options.maxRetries,
     sleep: options.sleep,
     signal: options.signal
@@ -218,16 +232,19 @@ function fetchHttpEntry(options: SourceCrawlOptions): Promise<CrawledPage> {
 
 function selectAutoResult(
   httpResult: PromiseSettledResult<CrawledPage>,
-  browserResult: PromiseSettledResult<CrawledPage>
+  browserResult: PromiseSettledResult<CrawledPage>,
+  options: Pick<SourceCrawlOptions, 'hostname' | 'scopePath' | 'excludePathPattern'>
 ): { fetchMode: SourceResolution['fetchMode']; firstPage: CrawledPage } {
   const httpPage = httpResult.status === 'fulfilled' ? httpResult.value : undefined
   const browserPage = browserResult.status === 'fulfilled' ? browserResult.value : undefined
-  if (httpPage?.page && browserPage?.page) {
+  const httpUsable = isEntryPageUsable(httpPage, options)
+  const browserUsable = isEntryPageUsable(browserPage, options)
+  if (httpUsable && browserUsable && httpPage?.page && browserPage?.page) {
     const fetchMode = selectFetchMode(httpPage.page, browserPage.page)
     return { fetchMode, firstPage: fetchMode === 'http' ? httpPage : browserPage }
   }
-  if (httpPage?.page) return { fetchMode: 'http', firstPage: httpPage }
-  if (browserPage?.page) return { fetchMode: 'browser', firstPage: browserPage }
+  if (httpUsable && httpPage) return { fetchMode: 'http', firstPage: httpPage }
+  if (browserUsable && browserPage) return { fetchMode: 'browser', firstPage: browserPage }
   if (httpPage) return { fetchMode: 'http', firstPage: httpPage }
   if (browserPage) return { fetchMode: 'browser', firstPage: browserPage }
   throw new Error(
@@ -235,8 +252,29 @@ function selectAutoResult(
   )
 }
 
+function isEntryPageUsable(
+  candidate: CrawledPage | undefined,
+  options: Pick<SourceCrawlOptions, 'hostname' | 'scopePath' | 'excludePathPattern'>
+): boolean {
+  if (!candidate?.page || candidate.status < 200 || candidate.status >= 300) return false
+  const normalized = safeNormalizeUrl(candidate.url)
+  if (!normalized) return false
+  if (!isUrlInScope(normalized, options.hostname, options.scopePath ?? '/')) return false
+  return !(createPathExclusionMatcher(options.excludePathPattern)?.(normalized) ?? false)
+}
+
+function safeNormalizeUrl(input: string): string | undefined {
+  try {
+    return normalizeUrl(input)
+  } catch {
+    return undefined
+  }
+}
+
 function failureMessage(result: PromiseSettledResult<CrawledPage>): string {
-  if (result.status === 'fulfilled') return `页面返回 HTTP ${result.value.status}`
+  if (result.status === 'fulfilled') {
+    return result.value.errorMessage ?? `页面返回 HTTP ${result.value.status}`
+  }
   return result.reason instanceof Error ? result.reason.message : '请求失败'
 }
 
@@ -244,7 +282,7 @@ function fetchBrowserEntry(options: SourceCrawlOptions): Promise<CrawledPage> {
   return fetchCrawledPageWithRetry(
     requireCrawler(options),
     options.firstUrl,
-    {},
+    { hostname: options.hostname, scopePath: options.scopePath },
     {
       maxRetries: options.maxRetries,
       sleep: options.sleep,
@@ -275,6 +313,7 @@ function toCrawlOptions(
     seedPage: overrides.seedPage,
     concurrency: overrides.concurrency,
     fetch: options.fetch,
+    lookup: options.lookup,
     sleep: options.sleep,
     maxRetries: options.maxRetries,
     signal: options.signal,

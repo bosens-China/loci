@@ -268,7 +268,7 @@ describe('OpenAPI Markdown', () => {
       {
         firstUrl: 'https://api.example.com/doc.html',
         hostname: 'api.example.com',
-        pageLimit: 1,
+        pageLimit: 10,
         onDocument: () => undefined,
         onSnapshot: (items) => {
           snapshotItems.push(...items)
@@ -302,7 +302,7 @@ describe('OpenAPI Markdown', () => {
       {
         firstUrl: 'https://api.example.com/doc.html',
         hostname: 'api.example.com',
-        pageLimit: 1,
+        pageLimit: 100,
         onDocument: vi.fn(),
         onSnapshot: vi.fn(),
         onProgress: (current) => {

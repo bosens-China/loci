@@ -1,6 +1,6 @@
 import { createPathExclusionMatcher } from '@loci/shared'
 import { executeCrawlTasks } from './crawl-executor.js'
-import { fetchHttpPage, getHostname, normalizeUrl } from './crawl.js'
+import { fetchHttpPage, getHostname, isNonRetryableError, normalizeUrl } from './crawl.js'
 import { fetchCrawledPageWithRetry, type RenderedCrawler } from './rendered.js'
 import { probeSourcePage, type SourceFetchMode } from './source.js'
 import type {
@@ -33,7 +33,8 @@ export interface ExplicitPagesOptions extends FetchOptions {
   fetchMode: SourceFetchMode
   concurrency: number
   crawler?: RenderedCrawler
-  beforeBrowserCrawl?: () => Promise<void>
+  beforeBrowserCrawl?: () => Promise<boolean | void>
+  waitIfPaused?: () => Promise<void>
   onProgress?: (progress: CrawlProgress) => void
 }
 
@@ -48,7 +49,7 @@ export async function fetchExplicitPages(
 ): Promise<ExplicitPagesResult> {
   const urls = validateExplicitPageUrls(options)
   if (!urls.length) throw new Error('至少需要一个指定页面 URL')
-  const selected = await selectModeAndFirstPage(options, urls[0])
+  const selected = await selectModeAndFirstPage(options, urls[0]!)
   const results = new Array<ExplicitPageResult>(urls.length)
   let iconUrl = selected.firstPage?.page?.iconUrl ?? null
   let processed = 0
@@ -80,13 +81,19 @@ export async function fetchExplicitPages(
   const fail = (url: string, error: Error): ExplicitPageResult => ({
     url,
     status: 'failed',
-    failure: { url, reason: 'request_error', message: error.message, retryable: true }
+    failure: {
+      url,
+      reason: 'request_error',
+      message: error.message,
+      retryable: !isNonRetryableError(error)
+    }
   })
   await executeCrawlTasks({
     tasks: urls.map((url, index) => ({ url, index })),
     concurrency: options.concurrency,
     maxRetries: 0,
     signal: options.signal,
+    beforeRequest: options.waitIfPaused,
     handle: async ({ url, index }) => {
       const page =
         index === 0 && selected.firstPage
@@ -163,6 +170,7 @@ async function selectModeAndFirstPage(options: ExplicitPagesOptions, firstUrl: s
     crawler: options.crawler,
     beforeBrowserCrawl: options.beforeBrowserCrawl,
     fetch: options.fetchImpl,
+    lookup: options.lookup,
     maxRetries: options.maxRetries,
     sleep: options.sleep,
     signal: options.signal,
@@ -178,6 +186,8 @@ function fetchPage(
   if (mode === 'http') {
     return fetchHttpPage(url, {
       fetchImpl: options.fetchImpl,
+      lookup: options.lookup,
+      originHostname: options.hostname,
       maxRetries: options.maxRetries,
       sleep: options.sleep,
       signal: options.signal
@@ -193,8 +203,14 @@ function toExplicitResult(
   fetchMode: CrawledDocument['fetchMode'],
   options: Pick<ExplicitPagesOptions, 'hostname' | 'excludePathPattern'>
 ): ExplicitPageResult {
-  const finalUrl = normalizeUrl(result.url)
+  let finalUrl: string | undefined
+  try {
+    finalUrl = normalizeUrl(result.url)
+  } catch {
+    finalUrl = undefined
+  }
   if (
+    !finalUrl ||
     getHostname(finalUrl) !== options.hostname ||
     createPathExclusionMatcher(options.excludePathPattern)?.(finalUrl)
   ) {
@@ -204,9 +220,9 @@ function toExplicitResult(
       failure: {
         url: requestedUrl,
         reason: 'out_of_scope_redirect',
-        message: '页面跳转到了不允许的地址',
+        message: result.errorMessage ?? '页面跳转到了不允许的地址',
         retryable: false,
-        redirectUrl: finalUrl
+        redirectUrl: finalUrl ?? result.url
       }
     }
   }
@@ -229,10 +245,14 @@ function toExplicitResult(
       status: 'failed',
       failure: {
         url: requestedUrl,
-        reason: 'http_error',
-        message: `页面返回 HTTP ${result.status}`,
-        retryable: result.status === 408 || result.status === 429 || result.status >= 500,
-        statusCode: result.status
+        reason: result.nonRetryable && result.status === 0 ? 'request_error' : 'http_error',
+        message:
+          result.errorMessage ??
+          (result.status ? `页面返回 HTTP ${result.status}` : '页面未返回可解析内容'),
+        retryable:
+          !result.nonRetryable &&
+          (result.status === 408 || result.status === 429 || result.status >= 500),
+        ...(result.status ? { statusCode: result.status } : {})
       }
     }
   }

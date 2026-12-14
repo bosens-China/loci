@@ -6,7 +6,10 @@ import { RuntimeLockedError } from './runtime-lock.js'
 type ProgressListener = (progress: CrawlProgress) => void
 
 interface ActiveCrawlTask {
-  promise: Promise<CrawlProgress>
+  promise: Promise<unknown>
+  controller: AbortController
+  unabortableCount: number
+  abortableTokens: Set<symbol>
   listeners: Set<ProgressListener>
   latest: CrawlProgress | undefined
   requestKey?: string
@@ -29,55 +32,35 @@ export function crawlRequestKey(
     .digest('hex')
 }
 
-/** 同一进程内按文档源复用抓取 Promise，并把后加入调用者接到同一进度流。 */
+/**
+ * 同一进程内按文档源复用整库或指定页面抓取任务；
+ * 采用引用计数管理订阅者取消信号，单个调用方取消不会中断仍在等待的其他订阅者。
+ */
 export class CrawlTaskCoordinator {
   readonly #tasks = new Map<string, ActiveCrawlTask>()
 
-  run(
+  run<T = CrawlProgress>(
     sourceId: string,
-    start: (onProgress: ProgressListener) => Promise<CrawlProgress>,
+    start: (onProgress: ProgressListener, signal: AbortSignal) => Promise<T>,
     onProgress?: ProgressListener,
     signal?: AbortSignal,
     requestKey?: string
-  ): Promise<CrawlProgress> {
-    if (signal?.aborted) return Promise.reject(signal.reason)
+  ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(toAbortError(signal))
     const active = this.#tasks.get(sourceId)
     if (active) {
-      if (active.requestKey !== requestKey)
+      if (active.requestKey !== requestKey) {
         return Promise.reject(new RuntimeLockedError('文档库已有其他抓取正在运行', null))
-      if (onProgress) {
-        active.listeners.add(onProgress)
-        if (active.latest) notify(onProgress, active.latest)
       }
-      if (!signal) return active.promise
-      // 跟随者取消只解除自己的订阅，任务持有者仍可完成抓取。
-      return new Promise((resolve, reject) => {
-        const detach = () => {
-          signal.removeEventListener('abort', cancel)
-          if (onProgress) active.listeners.delete(onProgress)
-        }
-        const cancel = () => {
-          detach()
-          reject(signal.reason)
-        }
-        signal.addEventListener('abort', cancel, { once: true })
-        if (signal.aborted) cancel()
-        void active.promise.then(
-          (value) => {
-            detach()
-            resolve(value)
-          },
-          (error) => {
-            detach()
-            reject(error)
-          }
-        )
-      })
+      return this.#subscribe<T>(active, onProgress, signal)
     }
 
+    const controller = new AbortController()
     const listeners = new Set<ProgressListener>()
-    if (onProgress) listeners.add(onProgress)
     const task: ActiveCrawlTask = {
+      controller,
+      unabortableCount: 0,
+      abortableTokens: new Set<symbol>(),
       listeners,
       requestKey,
       latest: undefined,
@@ -85,7 +68,7 @@ export class CrawlTaskCoordinator {
         start((progress) => {
           task.latest = progress
           for (const listener of task.listeners) notify(listener, progress)
-        })
+        }, controller.signal)
       )
     }
     this.#tasks.set(sourceId, task)
@@ -93,12 +76,79 @@ export class CrawlTaskCoordinator {
       if (this.#tasks.get(sourceId) === task) this.#tasks.delete(sourceId)
     }
     void task.promise.then(cleanup, cleanup)
-    return task.promise
+    return this.#subscribe<T>(task, onProgress, signal)
+  }
+
+  #subscribe<T>(
+    task: ActiveCrawlTask,
+    onProgress?: ProgressListener,
+    signal?: AbortSignal
+  ): Promise<T> {
+    if (onProgress) {
+      task.listeners.add(onProgress)
+      if (task.latest) notify(onProgress, task.latest)
+    }
+    if (!signal) {
+      task.unabortableCount += 1
+      return task.promise as Promise<T>
+    }
+
+    const token = Symbol('crawl-subscriber')
+    task.abortableTokens.add(token)
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const detach = (): void => {
+        signal.removeEventListener('abort', cancel)
+        task.abortableTokens.delete(token)
+        if (onProgress) task.listeners.delete(onProgress)
+      }
+      const cancel = (): void => {
+        if (settled) return
+        settled = true
+        const error = toAbortError(signal)
+        detach()
+        if (task.unabortableCount === 0 && task.abortableTokens.size === 0) {
+          task.controller.abort(error)
+          // 最后一个订阅者取消时等待底层任务完成取消落盘与锁释放，防止运行时提前关闭数据库。
+          void task.promise.then(
+            () => reject(error),
+            () => reject(error)
+          )
+          return
+        }
+        reject(error)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      if (signal.aborted) {
+        cancel()
+        return
+      }
+      void (task.promise as Promise<T>).then(
+        (value) => {
+          if (settled) return
+          settled = true
+          detach()
+          resolve(value)
+        },
+        (error) => {
+          if (settled) return
+          settled = true
+          detach()
+          reject(error)
+        }
+      )
+    })
   }
 
   isRunning(sourceId: string): boolean {
     return this.#tasks.has(sourceId)
   }
+}
+
+function toAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  return new Error(typeof signal.reason === 'string' ? signal.reason : '操作已取消')
 }
 
 function notify(listener: ProgressListener, progress: CrawlProgress): void {

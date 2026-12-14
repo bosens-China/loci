@@ -1,17 +1,37 @@
-import { parse } from 'node-html-parser'
 import { setTimeout as wait } from 'node:timers/promises'
-import { htmlToMarkdown } from 'mdream'
-import {
-  createPathExclusionMatcher,
-  deriveUrlPathTitle,
-  DOCUMENT_SOURCE_LIMITS
-} from '@loci/shared'
+import { createPathExclusionMatcher, DOCUMENT_SOURCE_LIMITS } from '@loci/shared'
 import { abortableSleep, throwIfAborted } from './abort.js'
-import { CRAWL_EXECUTION_DEFAULTS, executeCrawlTasks } from './crawl-executor.js'
-import { fetchWithRetry, isRetryableStatus, retryAfterMs } from './retry.js'
-export { fetchWithRetry, isRetryableStatus, retryAfterMs } from './retry.js'
-import { discoverSitemapUrls } from './sitemap.js'
+export { createBatchIntervalController, type BatchIntervalOptions } from './batch-interval.js'
+export {
+  DEFAULT_TEXT_BODY_LIMIT_BYTES,
+  NonRetryableBodyError,
+  OPENAPI_JSON_BODY_LIMIT_BYTES,
+  isSupportedBodyContentType,
+  readBoundedText
+} from './http-body.js'
+export { fetchHttpPage } from './http-page.js'
+export { isImmediateStaticHostname, parsePage } from './page-parser.js'
+export {
+  fetchWithRetry,
+  isNonRetryableError,
+  isRetryableStatus,
+  NonRetryableFetchError,
+  retryAfterMs
+} from './retry.js'
 export { discoverSitemapUrls, parseSitemap } from './sitemap.js'
+export {
+  assertSafeTargetUrl,
+  isPrivateOrLocalHost,
+  isPrivateOrLocalIp,
+  SsrfBlockedError,
+  type HostAddressLookup,
+  type SafeTargetCheckOptions
+} from './ssrf.js'
+export { getHostname, isAllowedNavigation, isSameHostname, normalizeUrl } from './url.js'
+import { CRAWL_EXECUTION_DEFAULTS, executeCrawlTasks } from './crawl-executor.js'
+import { fetchHttpPage } from './http-page.js'
+import { isNonRetryableError, isRetryableStatus, retryAfterMs } from './retry.js'
+import { discoverSitemapUrls } from './sitemap.js'
 import { isUrlInScope } from './scope.js'
 import type {
   CrawledDocument,
@@ -19,12 +39,9 @@ import type {
   CrawlFailure,
   CrawlNode,
   CrawlProgress,
-  FetchOptions,
-  HttpCrawlOptions,
-  ParsedPage
+  HttpCrawlOptions
 } from './types.js'
 import { normalizeUrl } from './url.js'
-export { getHostname, isAllowedNavigation, isSameHostname, normalizeUrl } from './url.js'
 
 export type {
   CrawledDocument,
@@ -59,100 +76,27 @@ interface SlashContentCandidate {
   saved: Promise<void>
 }
 
-export function isImmediateStaticHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/\.$/u, '')
-  return ['.github.io', '.gitlab.io'].some((suffix) => normalized.endsWith(suffix))
-}
-
-export function parsePage(html: string, pageUrl: string): ParsedPage {
-  const root = parse(html)
-  const title = root.querySelector('title')?.text.trim() || new URL(pageUrl).hostname
-  const language = root.querySelector('html')?.getAttribute('lang')?.trim() || 'und'
-  const iconHref = root
-    .querySelectorAll('link')
-    .find((link) => link.getAttribute('rel')?.toLowerCase().split(/\s+/).includes('icon'))
-    ?.getAttribute('href')
-  const iconUrl =
-    (iconHref && resolveLink(iconHref, pageUrl)) ?? new URL('/favicon.ico', pageUrl).toString()
-  const linkCandidates = root.querySelectorAll('a').flatMap((link) => {
-    const href = link.getAttribute('href')
-    const url = href ? resolveLink(href, pageUrl) : undefined
-    if (!url) return []
-    const label =
-      link.getAttribute('aria-label')?.trim() ||
-      link.getAttribute('title')?.trim() ||
-      link.text.trim()
-    return [
-      {
-        url,
-        title: label || deriveUrlPathTitle(url),
-        titleSource: label ? ('link_text' as const) : ('pathname' as const)
-      }
-    ]
-  })
-  const uniqueCandidates = [
-    ...new Map(linkCandidates.map((candidate) => [candidate.url, candidate])).values()
-  ]
-
-  root
-    .querySelectorAll('script, style, nav, footer, header, aside, noscript')
-    .forEach((node) => node.remove())
-  const content =
-    root.querySelector('main') ??
-    root.querySelector('article') ??
-    root.querySelector('body') ??
-    root
-  return {
-    title,
-    language,
-    markdown: htmlToMarkdown(content.innerHTML).trim(),
-    links: uniqueCandidates.map((candidate) => candidate.url),
-    linkCandidates: uniqueCandidates,
-    iconUrl
-  }
-}
-
-function resolveLink(href: string, baseUrl: string): string | undefined {
-  try {
-    return normalizeUrl(new URL(href, baseUrl).toString())
-  } catch {
-    return undefined
-  }
-}
-
-export async function fetchHttpPage(
-  url: string,
-  options: Pick<FetchOptions, 'fetchImpl' | 'maxRetries' | 'sleep' | 'signal'> = {}
-): Promise<CrawledPage> {
-  const response = await fetchWithRetry(url, options)
-  throwIfAborted(options.signal)
-  const finalUrl = normalizeUrl(response.url || url)
-  const body = response.ok ? await response.text() : undefined
-  throwIfAborted(options.signal)
-  return {
-    url: finalUrl,
-    status: response.status,
-    retryAfter: response.headers.get('retry-after'),
-    ...(body === undefined ? {} : { page: parsePage(body, finalUrl) })
-  }
-}
-
 export async function crawlHttpSource(options: HttpCrawlOptions): Promise<CrawlProgress> {
   const sitemapDiscoveryLimit = options.excludePathPattern
     ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
     : options.pageLimit
-  const sitemapUrls = await discoverSitemapUrls(
+  const discoveredSitemapUrls = await discoverSitemapUrls(
     options.firstUrl,
     options.hostname,
     sitemapDiscoveryLimit,
     {
       fetchImpl: options.fetch,
+      lookup: options.lookup,
       maxRetries: options.maxRetries,
       sleep: options.sleep,
       signal: options.signal
     },
     options.scopePath
   )
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
+  const sitemapUrls = isExcluded
+    ? discoveredSitemapUrls.filter((url) => !isExcluded(url))
+    : discoveredSitemapUrls
   return runCrawlQueue({
     ...options,
     concurrency: options.concurrency ?? CRAWL_EXECUTION_DEFAULTS.httpConcurrency,
@@ -162,6 +106,8 @@ export async function crawlHttpSource(options: HttpCrawlOptions): Promise<CrawlP
     fetchPage: (url) =>
       fetchHttpPage(url, {
         fetchImpl: options.fetch,
+        lookup: options.lookup,
+        originHostname: options.hostname,
         maxRetries: 0,
         sleep: options.sleep,
         signal: options.signal
@@ -174,6 +120,7 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
   const firstNodeId = options.firstNodeId ?? firstUrl
   const queue: QueueItem[] = []
   const seen = new Set<string>()
+  const savedUrls = new Map<string, Promise<void>>()
   const slashCandidates = new Map<string, SlashContentCandidate>()
   const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   let limitReached = false
@@ -232,29 +179,32 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
 
     let failure: (CrawlFailure & { missing?: boolean }) | undefined
     try {
-      const result = seedPage?.url === item.url ? seedPage : await options.fetchPage(item.url)
-      if (result === seedPage) seedPage = undefined
+      const useSeed = seedPage !== undefined && (seedPage.url === item.url || item.url === firstUrl)
+      const result = useSeed ? seedPage! : await options.fetchPage(item.url)
+      if (useSeed) seedPage = undefined
       const page = result.page
-      if (isRetryableStatus(result.status)) {
+      if (!result.nonRetryable && isRetryableStatus(result.status)) {
         throw new PageRequestError(result.status, result.retryAfter)
       }
-      node.url = normalizeUrl(result.url)
-      if (!isUrlInScope(node.url, options.hostname, options.scopePath)) {
+      const resolvedUrl = safeNormalizeUrl(result.url)
+      if (!resolvedUrl || !isUrlInScope(resolvedUrl, options.hostname, options.scopePath)) {
         failure = {
           url: item.url,
           reason: 'out_of_scope_redirect',
-          message: '页面跳转到了文档库范围之外',
+          message: result.errorMessage ?? '页面跳转到了文档库范围之外',
           retryable: false,
-          redirectUrl: node.url
+          redirectUrl: resolvedUrl ?? result.url
         }
-      } else if (isExcluded?.(node.url)) {
+      } else if (isExcluded?.(resolvedUrl)) {
         failure = {
           url: item.url,
           reason: 'out_of_scope_redirect',
           message: '页面跳转到了排除路径',
           retryable: false,
-          redirectUrl: node.url
+          redirectUrl: resolvedUrl
         }
+      } else {
+        node.url = resolvedUrl
       }
       if (!failure && (result.status === 404 || result.status === 410)) {
         failure = {
@@ -268,45 +218,69 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
       } else if (!failure && (result.status < 200 || result.status >= 300 || !page)) {
         failure = {
           url: item.url,
-          reason: 'http_error',
-          message: result.status ? `页面返回 HTTP ${result.status}` : '页面未返回可解析内容',
+          reason: result.nonRetryable && result.status === 0 ? 'request_error' : 'http_error',
+          message:
+            result.errorMessage ??
+            (result.status ? `页面返回 HTTP ${result.status}` : '页面未返回可解析内容'),
           retryable:
-            result.status === 0 ||
-            result.status === 408 ||
-            result.status === 429 ||
-            result.status >= 500,
+            !result.nonRetryable &&
+            (result.status === 0 ||
+              result.status === 408 ||
+              result.status === 429 ||
+              result.status >= 500),
           ...(result.status ? { statusCode: result.status } : {})
         }
       } else if (!failure && page) {
         throwIfAborted(options.signal)
         node.title = page.title
-        const slashKey = trailingSlashGroup(item.url)
-        const candidate = slashKey ? slashCandidates.get(slashKey) : undefined
-        const duplicate = candidate?.markdown === page.markdown
-        if (duplicate && candidate) {
-          await candidate.saved
-          await options.onDuplicate?.({ url: node.url, duplicateOf: candidate.url })
-        } else {
-          const saved = Promise.resolve().then(() =>
-            options.onDocument({
-              url: node.url,
-              title: page.title,
-              language: page.language,
-              markdown: page.markdown,
-              crawledAt: new Date().toISOString(),
-              fetchMode: options.fetchMode
-            })
-          )
-          if (slashKey && !candidate) {
-            // 写入完成前占位，避免并行处理斜杠变体时同时保存相同正文。
-            slashCandidates.set(slashKey, { url: node.url, markdown: page.markdown, saved })
+        const redirectedFrom = node.url !== item.url ? item.url : undefined
+        const existingExact = savedUrls.get(node.url)
+        let duplicate = false
+        if (existingExact) {
+          duplicate = true
+          await existingExact
+          if (redirectedFrom) {
+            await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: node.url })
           }
-          try {
-            await saved
-          } catch (error) {
-            if (slashKey && slashCandidates.get(slashKey)?.saved === saved)
-              slashCandidates.delete(slashKey)
-            throw error
+        } else {
+          const slashKey = trailingSlashGroup(node.url)
+          const candidate = slashKey ? slashCandidates.get(slashKey) : undefined
+          duplicate = candidate?.markdown === page.markdown
+          if (duplicate && candidate) {
+            await candidate.saved
+            if (node.url !== candidate.url) {
+              await options.onDuplicate?.({ url: node.url, duplicateOf: candidate.url })
+            }
+            if (redirectedFrom && redirectedFrom !== candidate.url) {
+              await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: candidate.url })
+            }
+          } else {
+            const saved = Promise.resolve().then(() =>
+              options.onDocument({
+                url: node.url,
+                title: page.title,
+                language: page.language,
+                markdown: page.markdown,
+                crawledAt: new Date().toISOString(),
+                fetchMode: options.fetchMode
+              })
+            )
+            savedUrls.set(node.url, saved)
+            if (slashKey && !candidate) {
+              // 写入完成前占位，避免并行处理斜杠变体时同时保存相同正文。
+              slashCandidates.set(slashKey, { url: node.url, markdown: page.markdown, saved })
+            }
+            try {
+              await saved
+            } catch (error) {
+              if (savedUrls.get(node.url) === saved) savedUrls.delete(node.url)
+              if (slashKey && slashCandidates.get(slashKey)?.saved === saved)
+                slashCandidates.delete(slashKey)
+              throw error
+            }
+            if (redirectedFrom) {
+              await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: node.url })
+            }
           }
         }
         progress.succeeded += 1
@@ -323,7 +297,13 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
       }
     } catch (error) {
       throwIfAborted(options.signal)
-      throw error
+      if (!isNonRetryableError(error)) throw error
+      failure = {
+        url: item.url,
+        reason: 'request_error',
+        message: error instanceof Error ? error.message : '请求失败',
+        retryable: false
+      }
     }
 
     try {
@@ -362,7 +342,7 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
         url: item.url,
         reason: error instanceof PageRequestError ? 'http_error' : 'request_error',
         message: error.message,
-        retryable: true,
+        retryable: !isNonRetryableError(error),
         ...(error instanceof PageRequestError ? { statusCode: error.status } : {})
       }
       failures.push(failure)
@@ -387,6 +367,14 @@ class PageRequestError extends Error {
     readonly retryAfter?: string | null
   ) {
     super(`页面返回 HTTP ${status}`)
+  }
+}
+
+function safeNormalizeUrl(input: string): string | undefined {
+  try {
+    return normalizeUrl(input)
+  } catch {
+    return undefined
   }
 }
 

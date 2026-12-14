@@ -50,18 +50,27 @@ export function getSourceScopeOptions(input: string): SourceScopeOption[] {
   return options
 }
 
-/** 判断父范围是否完整包含子范围，用于区分扩大范围与可能裁剪正文的变更。 */
-export function scopePathContains(parent: string, child: string): boolean {
-  const normalizedParent = normalizeScope(parent)
-  const normalizedChild = normalizeScope(child)
-  return (
-    normalizedParent === '/' ||
-    normalizedParent === normalizedChild ||
-    normalizedChild.startsWith(`${normalizedParent}/`)
-  )
+/** 统一收录路径，根路径始终表示整个站点；拒绝协议相对路径、查询参数与片段。 */
+export function normalizeScopePath(input: string): string {
+  const value = input.trim() || '/'
+  if (!value.startsWith('/') || value.startsWith('//') || /[?#]/u.test(value)) {
+    throw new Error('收录范围必须是站点内路径')
+  }
+  const pathname = new URL(value, 'https://loci.invalid').pathname.replace(/\/+/gu, '/')
+  return pathname === '/' ? '/' : pathname.replace(/\/+$/u, '')
 }
 
-function normalizeScope(value: string): string {
-  const trimmed = value.trim().replace(/\/+$/, '')
-  return trimmed || '/'
+/** 判断父范围是否完整包含子范围，用于区分扩大范围与可能裁剪正文的变更。 */
+export function scopePathContains(parent: string, child: string): boolean {
+  try {
+    const normalizedParent = normalizeScopePath(parent)
+    const normalizedChild = normalizeScopePath(child)
+    return (
+      normalizedParent === '/' ||
+      normalizedParent === normalizedChild ||
+      normalizedChild.startsWith(`${normalizedParent}/`)
+    )
+  } catch {
+    return false
+  }
 }

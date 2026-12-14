@@ -1,6 +1,7 @@
 import {
   classifyExplicitPageUrls,
   crawlSource,
+  createBatchIntervalController,
   GithubLimitError,
   type ExplicitPageResult,
   type CrawlNode,
@@ -15,12 +16,18 @@ import type { StoredDocument } from './document-content-database.js'
 import { waitForCrawlLockRelease, waitForExternalCrawl } from './external-crawl.js'
 import {
   explicitPageProgress,
-  fetchSourceExplicitPages,
   mergeCrawlProgress,
   mergeExplicitPageProgress,
-  runExplicitPageFetch
-} from './explicit-page-service.js'
-import { CrawlCancelledError, RuntimeLockedError, acquireRunningCrawl } from './runtime-lock.js'
+  partitionExplicitTargets,
+  resolveSourceBatchInterval
+} from './crawl-progress-utils.js'
+import { fetchSourceExplicitPages, runExplicitPageFetch } from './explicit-page-service.js'
+import {
+  CrawlCancelledError,
+  RuntimeLockedError,
+  acquireRunningCrawl,
+  isEditRuntimeLock
+} from './runtime-lock.js'
 
 export interface LocalCrawlState extends CrawlRunState {
   runId: string
@@ -61,40 +68,53 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
       if (context.detached || !(error instanceof RuntimeLockedError)) throw error
       const record = error.record
       if (!record || error.key !== `crawl-${sourceId}`) throw error
-      const pageFetchIsRunning = record.owner.includes('指定页面抓取')
-      try {
-        const progress = await waitForExternalCrawl(database, sourceId, onProgress, signal, {
-          dataDir,
-          record
-        })
-        if (!pageFetchIsRunning) {
-          if (!additionalUrls?.length) return progress
-          // 前台跟随者可能带有原任务未请求的入口，等原库提交后只补齐缺失的页面。
-          const indexed = new Set(database.listDocumentUrls(sourceId))
-          const missing = additionalUrls.filter((url) => !indexed.has(url))
-          if (!missing.length) return progress
-          const extra = await runExplicitPageFetch(
-            context,
-            sourceId,
-            missing,
-            onBrowserMissing,
-            signal,
-            (p) => onProgress?.(mergeCrawlProgress(progress, p))
-          )
-          return mergeCrawlProgress(progress, extra.progress)
+      if (!isEditRuntimeLock(record)) {
+        const pageFetchIsRunning = record.owner.includes('指定页面抓取')
+        try {
+          const progress = await waitForExternalCrawl(database, sourceId, onProgress, signal, {
+            dataDir,
+            record
+          })
+          if (!pageFetchIsRunning) {
+            if (!additionalUrls?.length) return progress
+            const indexed = new Set(database.listDocumentUrls(sourceId))
+            const missing = additionalUrls.filter((url) => !indexed.has(url))
+            if (!missing.length) return progress
+            const extra = await runExplicitPageFetch(
+              context,
+              sourceId,
+              missing,
+              onBrowserMissing,
+              signal,
+              (p) => onProgress?.(mergeCrawlProgress(progress, p))
+            )
+            return mergeCrawlProgress(progress, extra.progress)
+          }
+        } catch (waitError) {
+          if (!pageFetchIsRunning || signal?.aborted || waitError instanceof CrawlCancelledError)
+            throw waitError
         }
-      } catch (waitError) {
-        if (!pageFetchIsRunning || signal?.aborted || waitError instanceof CrawlCancelledError)
-          throw waitError
       }
       await waitForCrawlLockRelease(dataDir, sourceId, signal)
       return run(sourceId, onProgress, onBrowserMissing, signal, additionalUrls)
     }
+
     try {
       signal?.throwIfAborted()
       const source = database.getSourceConfig(sourceId)
       const settings = database.getSettings()
       const policy = database.getHostnameCrawlPolicy(source.hostname)
+      const httpConcurrency =
+        source.httpConcurrency ?? policy?.httpConcurrency ?? settings.httpConcurrency
+      const browserConcurrency =
+        source.browserConcurrency ?? policy?.browserConcurrency ?? settings.browserConcurrency
+      const interval = resolveSourceBatchInterval(settings, policy)
+      let batchGate = createBatchIntervalController({
+        batchSize: source.fetchMode === 'browser' ? browserConcurrency : httpConcurrency,
+        ...interval,
+        signal
+      })
+
       const initialNode: CrawlNode = {
         id: source.firstUrl,
         url: source.firstUrl,
@@ -126,19 +146,22 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
       })
       const documents: StoredDocument[] = []
       const deletedUrls: string[] = []
+      const notFoundUrls = new Set<string>()
       let replaceAll = false
+
       try {
         const reportProgress = (progress: CrawlProgress): void => {
           updateState(states, sourceId, progress, null, true)
           database.updateCrawlRunProgress(runId, progress)
           onProgress?.(progress)
         }
-        // 先持久化未知总量的准备状态，供其他进程复用探测进度。
         reportProgress(initialProgress)
         const targets = new Set(
           database.listExplicitPageTargets(sourceId).map((target) => target.url)
         )
-        const storedUrls = database.listDocumentUrls(sourceId, false)
+        const nonTargetStoredUrls = database
+          .listDocumentUrls(sourceId, false)
+          .filter((url) => !targets.has(url))
         const reviewed = source.discoveryMode === 'agent_review'
         const result = reviewed
           ? await refreshStoredReviewPages(
@@ -146,7 +169,7 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
                 database,
                 browser,
                 source,
-                urls: storedUrls.filter((url) => !targets.has(url)),
+                urls: nonTargetStoredUrls,
                 signal,
                 onBrowserMissing,
                 onProgress: reportProgress
@@ -162,14 +185,10 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
               scopePath: source.scopePath,
               excludePathPattern: source.excludePathPattern,
               pageLimit: source.pageLimit,
-              initialUrls: storedUrls,
+              initialUrls: nonTargetStoredUrls,
               fetchMode: source.fetchMode,
-              httpConcurrency:
-                source.httpConcurrency ?? policy?.httpConcurrency ?? settings.httpConcurrency,
-              browserConcurrency:
-                source.browserConcurrency ??
-                policy?.browserConcurrency ??
-                settings.browserConcurrency,
+              httpConcurrency,
+              browserConcurrency,
               maxRetries: settings.maxRetries,
               githubArchiveLimitBytes:
                 (source.githubArchiveLimitMb ?? settings.githubArchiveLimitMb) * 1024 * 1024,
@@ -178,6 +197,15 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
               githubPreviousRevision: source.githubRevision,
               githubBlocked: source.githubBlocked,
               signal,
+              waitIfPaused: () => batchGate?.() ?? Promise.resolve(),
+              onResolved: (resolution) => {
+                batchGate = createBatchIntervalController({
+                  batchSize:
+                    resolution.fetchMode === 'browser' ? browserConcurrency : httpConcurrency,
+                  ...interval,
+                  signal
+                })
+              },
               crawler: { fetchPage: (url, request) => browser.fetchPage(url, request) },
               beforeBrowserCrawl: async () => {
                 if (source.fetchMode === 'auto') return browser.isInstalled()
@@ -191,16 +219,19 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
                 for (const document of snapshot) documents.push({ ...document, sourceId })
               },
               onError: ({ url, missing }) => {
-                if (missing) deletedUrls.push(url)
+                if (missing) {
+                  deletedUrls.push(url)
+                  notFoundUrls.add(url)
+                }
               },
               onDuplicate: ({ url }) => {
                 deletedUrls.push(url)
               },
               onProgress: reportProgress
             })
+
         const rejected: ExplicitPageResult[] = []
         if (additionalUrls?.length) {
-          // 同一库的其他入口也在本次运行内补抓，取消或查询始终对应同一把锁与运行记录。
           const indexed = new Set(replaceAll ? [] : database.listDocumentUrls(sourceId))
           for (const url of deletedUrls) indexed.delete(url)
           for (const doc of documents) indexed.add(doc.url)
@@ -218,12 +249,19 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
             else targets.add(url)
           }
         }
-        const explicit = targets.size
+
+        const { alreadyHandledTargets, remainingTargetUrls } = partitionExplicitTargets(
+          targets,
+          documents,
+          notFoundUrls,
+          result.progress.failures ?? []
+        )
+        const explicit = remainingTargetUrls.length
           ? await fetchSourceExplicitPages({
               database,
               browser,
               source,
-              urls: [...targets],
+              urls: remainingTargetUrls,
               fetchMode:
                 reviewed && !result.progress.queued
                   ? source.fetchMode
@@ -234,14 +272,24 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
                 reportProgress(mergeCrawlProgress(result.progress, progress))
             })
           : undefined
-        const explicitPages = explicit?.items ?? []
-        const progress = mergeExplicitPageProgress(result.progress, [...explicitPages, ...rejected])
-        if (!reviewed && progress.succeeded === 0 && progress.failed > 0) {
+        const fetchedExplicitItems = explicit?.items ?? []
+        const allExplicitPages = [...alreadyHandledTargets, ...fetchedExplicitItems]
+        const progress = mergeExplicitPageProgress(result.progress, [
+          ...fetchedExplicitItems,
+          ...rejected
+        ])
+        if (
+          !reviewed &&
+          progress.succeeded === 0 &&
+          (progress.failed > 0 || result.resolution.discovery !== 'github')
+        ) {
           updateState(states, sourceId, progress, null, true)
           const reason = progress.failures?.[0]?.message
-          throw new Error(
-            `抓取失败：${progress.failed} 个页面均未成功${reason ? `（首个错误：${reason}）` : ''}`
-          )
+          const message =
+            progress.failed > 0
+              ? `抓取失败：${progress.failed} 个页面均未成功${reason ? `（首个错误：${reason}）` : ''}`
+              : '抓取失败：未发现任何可收录的文档页面'
+          throw new Error(message)
         }
         signal?.throwIfAborted()
         const committed = database.commitSourceCrawl(sourceId, {
@@ -249,7 +297,7 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
           deletedUrls,
           replaceAll,
           run: { id: runId, progress },
-          explicitPages: explicitPages.length ? explicitPages : undefined,
+          explicitPages: allExplicitPages.length ? allExplicitPages : undefined,
           resolution: {
             firstUrl: result.resolution.firstUrl,
             mode: reviewed

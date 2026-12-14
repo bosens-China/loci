@@ -3,6 +3,7 @@ import type { ForegroundCrawlState, LibraryCrawlStatus } from '@loci/shared'
 import type { LociDatabase } from './database.js'
 import {
   acquireDatabaseWriteRuntimeLock,
+  readCrawlRuntimeLock,
   readRuntimeLock,
   RuntimeLockedError
 } from './runtime-lock.js'
@@ -19,7 +20,8 @@ export function createLibraryCrawlStatuses(
     let run = db.getLatestCrawlRun(libraryId)
     if (!run) return null
     const key = `crawl-${libraryId}`
-    const holder = run.status === 'running' ? readRuntimeLock(dataDir, key) : null
+    const anyHolder = run.status === 'running' ? readRuntimeLock(dataDir, key) : null
+    const holder = run.status === 'running' ? readCrawlRuntimeLock(dataDir, libraryId) : null
     if (
       run.status === 'running' &&
       (!holder ||
@@ -29,7 +31,7 @@ export function createLibraryCrawlStatuses(
     ) {
       try {
         // 后来的编辑锁也可能占用同一个库。对旧运行 ID 做 CAS，无需阻塞新持有者。
-        const recoveryKey = holder ? `write-${randomUUID()}` : key
+        const recoveryKey = anyHolder ? `write-${randomUUID()}` : key
         const lock = acquireDatabaseWriteRuntimeLock(dataDir, recoveryKey, '恢复中断的抓取记录')
         try {
           db.interruptCrawlRun(run.id)

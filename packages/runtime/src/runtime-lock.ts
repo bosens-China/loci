@@ -17,11 +17,14 @@ export interface MaintenanceLockOperation {
   hash: string
 }
 
+export type LockPurpose = 'crawl' | 'edit'
+
 export interface LockRecord {
   pid: number
   owner: string
   startedAt: string
   crawlRunId?: string
+  purpose?: LockPurpose
   maintenanceOperation?: MaintenanceLockOperation
 }
 
@@ -53,13 +56,24 @@ export class RuntimeLockedError extends Error {
   }
 }
 
+export function isEditRuntimeLock(record: LockRecord | null | undefined): boolean {
+  return record?.purpose === 'edit'
+}
+
+/** 只返回真正处于抓取中的来源锁，忽略短暂占用同一锁键的文档或配置编辑锁。 */
+export function readCrawlRuntimeLock(dataDir: string, sourceId: string): LockRecord | null {
+  const record = readRuntimeLock(dataDir, `crawl-${sourceId}`)
+  return record && !isEditRuntimeLock(record) ? record : null
+}
+
 /** 文件锁让前台 Web 与 CLI 对同一资源的写入进行跨进程仲裁。 */
 export function acquireRuntimeLock(
   dataDir: string,
   key: string,
   owner: string,
   crawlRunId?: string,
-  maintenanceOperation?: MaintenanceLockOperation
+  maintenanceOperation?: MaintenanceLockOperation,
+  purpose?: LockPurpose
 ): RuntimeLock {
   const lockDir = join(dataDir, 'locks')
   mkdirSync(lockDir, { recursive: true })
@@ -71,6 +85,7 @@ export function acquireRuntimeLock(
     pid: process.pid,
     owner,
     crawlRunId,
+    purpose,
     maintenanceOperation,
     startedAt: new Date().toISOString(),
     token
@@ -126,40 +141,62 @@ function withLockMutation<T>(path: string, action: () => T): T {
   }
 }
 
-/** 获取抓取锁，并与全库维护锁进行双向检查，避免启动瞬间的竞态。 */
+function assertNoBlockingLock(dataDir: string, key: string, maintenance: boolean): void {
+  const active = readRuntimeLock(dataDir, key)
+  if (!active) return
+  throw new RuntimeLockedError(
+    maintenance ? `数据库正在由${active.owner}维护` : `操作正在由${active.owner}执行`,
+    active
+  )
+}
+
+function acquireCheckedLock(
+  dataDir: string,
+  key: string,
+  owner: string,
+  options: { crawlRunId?: string; purpose?: LockPurpose; checkBrowser?: boolean } = {}
+): RuntimeLock {
+  assertNoBlockingLock(dataDir, 'maintenance', true)
+  if (options.checkBrowser) assertNoBlockingLock(dataDir, 'browser-uninstall', false)
+  const lock = acquireRuntimeLock(
+    dataDir,
+    key,
+    owner,
+    options.crawlRunId,
+    undefined,
+    options.purpose
+  )
+  try {
+    assertNoBlockingLock(dataDir, 'maintenance', true)
+    if (options.checkBrowser) assertNoBlockingLock(dataDir, 'browser-uninstall', false)
+    return lock
+  } catch (error) {
+    lock.release()
+    throw error
+  }
+}
+
+/** 获取抓取锁，并与全库维护锁及浏览器卸载锁进行双向检查，避免启动瞬间的竞态。 */
 export function acquireCrawlRuntimeLock(
   dataDir: string,
   sourceId: string,
   owner: string,
   crawlRunId?: string
 ): RuntimeLock {
-  const maintenance = readRuntimeLock(dataDir, 'maintenance')
-  if (maintenance) throw new RuntimeLockedError(`数据库正在由${maintenance.owner}维护`, maintenance)
-  const browserUninstall = readRuntimeLock(dataDir, 'browser-uninstall')
-  if (browserUninstall) {
-    throw new RuntimeLockedError(`操作正在由${browserUninstall.owner}执行`, browserUninstall)
-  }
-  const lock = acquireRuntimeLock(dataDir, `crawl-${sourceId}`, owner, crawlRunId)
-  try {
-    const currentMaintenance = readRuntimeLock(dataDir, 'maintenance')
-    if (currentMaintenance) {
-      throw new RuntimeLockedError(
-        `数据库正在由${currentMaintenance.owner}维护`,
-        currentMaintenance
-      )
-    }
-    const currentBrowserUninstall = readRuntimeLock(dataDir, 'browser-uninstall')
-    if (currentBrowserUninstall) {
-      throw new RuntimeLockedError(
-        `操作正在由${currentBrowserUninstall.owner}执行`,
-        currentBrowserUninstall
-      )
-    }
-    return lock
-  } catch (error) {
-    lock.release()
-    throw error
-  }
+  return acquireCheckedLock(dataDir, `crawl-${sourceId}`, owner, {
+    crawlRunId,
+    purpose: 'crawl',
+    checkBrowser: true
+  })
+}
+
+/** 获取文档库编辑锁：与同库抓取及全库维护互斥，但标记为 edit 以免被识别为在途抓取。 */
+export function acquireSourceEditRuntimeLock(
+  dataDir: string,
+  sourceId: string,
+  owner: string
+): RuntimeLock {
+  return acquireCheckedLock(dataDir, `crawl-${sourceId}`, owner, { purpose: 'edit' })
 }
 
 /** 获取会修改主数据库的资源锁，并与全库维护锁双向仲裁。 */
@@ -168,17 +205,7 @@ export function acquireDatabaseWriteRuntimeLock(
   key: string,
   owner: string
 ): RuntimeLock {
-  const maintenance = readRuntimeLock(dataDir, 'maintenance')
-  if (maintenance) throw new RuntimeLockedError(`数据库正在由${maintenance.owner}维护`, maintenance)
-  const lock = acquireRuntimeLock(dataDir, key, owner)
-  try {
-    const currentMaintenance = readRuntimeLock(dataDir, 'maintenance')
-    if (!currentMaintenance) return lock
-    throw new RuntimeLockedError(`数据库正在由${currentMaintenance.owner}维护`, currentMaintenance)
-  } catch (error) {
-    lock.release()
-    throw error
-  }
+  return acquireCheckedLock(dataDir, key, owner)
 }
 
 /** 获取全库维护锁；抓取锁若在竞争窗口中出现，维护操作会主动让出。 */
@@ -201,15 +228,17 @@ export function readRuntimeLock(dataDir: string, key: string): LockRecord | null
   const path = join(dataDir, 'locks', `${safeKey(key)}.lock`)
   const record = readLock(path)
   if (!record && existsSync(path)) {
-    // 兼容旧进程正在初始化的锁；无法证明持有者已退出时不能擅自删除。
     throw new RuntimeLockedError('锁信息尚未就绪或已损坏，请等待持有进程退出后检查锁文件', null)
   }
-  // 读取只判断存活；删除必须留在串行化的获取流程中。
   return record && isProcessAlive(record.pid) ? record : null
 }
 
 export function hasActiveCrawlLocks(dataDir: string): boolean {
-  return hasActiveLocks(dataDir, (file) => file.startsWith('crawl-'))
+  return hasActiveLocks(
+    dataDir,
+    (file) => file.startsWith('crawl-'),
+    (record) => !isEditRuntimeLock(record)
+  )
 }
 
 export function hasActiveDatabaseWriteLocks(dataDir: string): boolean {
@@ -219,11 +248,18 @@ export function hasActiveDatabaseWriteLocks(dataDir: string): boolean {
   )
 }
 
-function hasActiveLocks(dataDir: string, matches: (file: string) => boolean): boolean {
+function hasActiveLocks(
+  dataDir: string,
+  matches: (file: string) => boolean,
+  predicate: (record: LockRecord) => boolean = () => true
+): boolean {
   try {
     return readdirSync(join(dataDir, 'locks'))
       .filter((file) => matches(file) && file.endsWith('.lock'))
-      .some((file) => Boolean(readRuntimeLock(dataDir, file.slice(0, -'.lock'.length))))
+      .some((file) => {
+        const record = readRuntimeLock(dataDir, file.slice(0, -'.lock'.length))
+        return Boolean(record && predicate(record))
+      })
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false
     throw error
@@ -235,6 +271,8 @@ function readLock(path: string): StoredLockRecord | null {
   try {
     const value = JSON.parse(readFileSync(path, 'utf8')) as Partial<StoredLockRecord>
     const operation = value.maintenanceOperation ?? value.backupImport
+    const purpose =
+      value.purpose === 'edit' || value.purpose === 'crawl' ? value.purpose : undefined
     return typeof value.pid === 'number' && typeof value.owner === 'string'
       ? {
           pid: value.pid,
@@ -242,6 +280,7 @@ function readLock(path: string): StoredLockRecord | null {
           startedAt: value.startedAt ?? '',
           token: value.token,
           crawlRunId: value.crawlRunId,
+          purpose,
           maintenanceOperation: operation?.id && operation.hash ? operation : undefined
         }
       : null
@@ -256,25 +295,40 @@ function removeCancelRequest(path: string): void {
   }
 }
 
+/** 同步写入绑定运行 ID 的跨进程取消标记，供 HTTP 同步取消路由与 CLI 取消命令复用。 */
+export function writeCrawlCancelMarker(
+  dataDir: string,
+  sourceId: string,
+  runId: string
+): string | null {
+  const path = join(dataDir, 'locks', `${safeKey(`crawl-${sourceId}`)}.lock`)
+  const nonce = randomUUID()
+  let written = false
+  withLockMutation(path, () => {
+    if (readCrawlRuntimeLock(dataDir, sourceId)?.crawlRunId === runId) {
+      writeFileSync(`${path}.cancel`, nonce, { mode: 0o600 })
+      written = true
+    }
+  })
+  return written ? nonce : null
+}
+
 /** 将取消绑定到运行 ID。只有对本次随机请求给出回执的专属进程才接收 SIGTERM，避免旧锁指向系统复用的 PID。 */
 export async function requestCrawlCancellation(
   dataDir: string,
   sourceId: string,
-  runId: string
+  runId: string,
+  existingNonce?: string
 ): Promise<void> {
-  const key = `crawl-${sourceId}`
-  const path = join(dataDir, 'locks', `${safeKey(key)}.lock`)
-  const nonce = randomUUID()
-  withLockMutation(path, () => {
-    if (readRuntimeLock(dataDir, key)?.crawlRunId === runId)
-      writeFileSync(`${path}.cancel`, nonce, { mode: 0o600 })
-  })
+  const path = join(dataDir, 'locks', `${safeKey(`crawl-${sourceId}`)}.lock`)
+  const nonce = existingNonce ?? writeCrawlCancelMarker(dataDir, sourceId, runId)
+  if (!nonce) return
   const deadline = Date.now() + 15_000
   let signalled = false
-  while (readRuntimeLock(dataDir, key)?.crawlRunId === runId) {
+  while (readCrawlRuntimeLock(dataDir, sourceId)?.crawlRunId === runId) {
     if (!signalled && existsSync(`${path}.ack`)) {
       withLockMutation(path, () => {
-        const holder = readRuntimeLock(dataDir, key)
+        const holder = readCrawlRuntimeLock(dataDir, sourceId)
         if (
           holder?.crawlRunId !== runId ||
           !existsSync(`${path}.ack`) ||
@@ -311,10 +365,8 @@ export function acquireRunningCrawl(
     if (!existsSync(`${lock.path}.cancel`)) return
     clearInterval(timer)
     if (!detached || process.platform === 'win32') return cancel()
-    // 请求者在收到回执前退出时，仍然完成已接受的取消请求。
     fallback = setTimeout(cancel, 500)
-    const nonce = readFileSync(`${lock.path}.cancel`, 'utf8')
-    writeFileSync(`${lock.path}.ack`, nonce, { mode: 0o600 })
+    writeFileSync(`${lock.path}.ack`, readFileSync(`${lock.path}.cancel`, 'utf8'), { mode: 0o600 })
   }, 100)
   timer.unref()
   return {
@@ -333,7 +385,6 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    // EPERM 仍表示进程存在；只有 ESRCH 可以作为安全回收依据。
     return !(error instanceof Error && 'code' in error && error.code === 'ESRCH')
   }
 }

@@ -1,5 +1,12 @@
+import { createPathExclusionMatcher, DOCUMENT_SOURCE_LIMITS } from '@loci/shared'
 import { abortableSleep, throwIfAborted } from './abort.js'
-import { discoverSitemapUrls, isRetryableStatus, retryAfterMs, runCrawlQueue } from './crawl.js'
+import {
+  discoverSitemapUrls,
+  isNonRetryableError,
+  isRetryableStatus,
+  retryAfterMs,
+  runCrawlQueue
+} from './crawl.js'
 import type { CrawledPage, CrawlProgress, FetchOptions, HttpCrawlOptions } from './types.js'
 
 export interface RenderedPageRequest {
@@ -46,11 +53,13 @@ export async function fetchCrawledPageWithRetry(
     try {
       const page = await crawler.fetchPage(url, { ...request, signal: options.signal })
       throwIfAborted(options.signal)
-      if (!isRetryableStatus(page.status) || attempt === maxRetries) return page
+      if (page.nonRetryable || !isRetryableStatus(page.status) || attempt === maxRetries) {
+        return page
+      }
       await abortableSleep(retryAfterMs(page.retryAfter ?? null), options.signal, sleep)
     } catch (error) {
       throwIfAborted(options.signal)
-      if (attempt === maxRetries) throw error
+      if (isNonRetryableError(error) || attempt === maxRetries) throw error
       await abortableSleep(0, options.signal, sleep)
     }
   }
@@ -58,18 +67,27 @@ export async function fetchCrawledPageWithRetry(
 }
 
 export async function crawlRenderedSource(options: RenderedCrawlOptions): Promise<CrawlProgress> {
-  const sitemapUrls = await discoverSitemapUrls(
+  const sitemapDiscoveryLimit = options.excludePathPattern
+    ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
+    : options.pageLimit
+  const discoveredSitemapUrls = await discoverSitemapUrls(
     options.firstUrl,
     options.hostname,
-    options.pageLimit,
+    sitemapDiscoveryLimit,
     {
       fetchImpl: options.fetch,
+      lookup: options.lookup,
       maxRetries: options.maxRetries,
       sleep: options.sleep,
       signal: options.signal
     },
     options.scopePath
   )
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
+  const sitemapUrls = isExcluded
+    ? discoveredSitemapUrls.filter((url) => !isExcluded(url))
+    : discoveredSitemapUrls
+
   const run = (crawler: RenderedCrawler): Promise<CrawlProgress> => {
     const request = {
       hostname: options.hostname,

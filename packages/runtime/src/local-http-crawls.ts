@@ -1,10 +1,16 @@
 import type { CrawlProgress, ForegroundCrawlState } from '@loci/shared'
 import { crawlRequestKey } from './crawl-task-coordinator.js'
-import { CrawlCancelledError, RuntimeLockedError } from './runtime-lock.js'
+import {
+  CrawlCancelledError,
+  RuntimeLockedError,
+  readCrawlRuntimeLock,
+  requestCrawlCancellation,
+  writeCrawlCancelMarker
+} from './runtime-lock.js'
 import type { LocalRuntime } from './local-runtime.js'
 import { safeClientError } from './local-http-response.js'
 
-/** 每个库只保留最近一次前台请求，服务关闭时等待所有取消信号生效。 */
+/** 每个库只保留最近一次前台请求，并与跨进程 CLI 抓取共享冲突校验和取消协议。 */
 export function createForegroundCrawls(runtime: LocalRuntime) {
   const tasks = new Map<
     string,
@@ -19,6 +25,14 @@ export function createForegroundCrawls(runtime: LocalRuntime) {
         if (current.key !== key) throw new RuntimeLockedError('文档库已有其他抓取正在运行', null)
         return current.state
       }
+      const externalHolder = readCrawlRuntimeLock(runtime.dataDir, libraryId)
+      if (externalHolder?.crawlRunId && externalHolder.pid !== process.pid) {
+        const externalRun = runtime.database.getCrawlRun(externalHolder.crawlRunId)
+        if (externalRun?.requestKey && externalRun.requestKey !== key) {
+          throw new RuntimeLockedError('文档库已有其他抓取正在运行', externalHolder)
+        }
+      }
+
       const controller = new AbortController()
       const state: ForegroundCrawlState = {
         libraryId,
@@ -70,7 +84,28 @@ export function createForegroundCrawls(runtime: LocalRuntime) {
     get: (id: string) => tasks.get(id)?.state ?? null,
     cancel(id: string) {
       const task = tasks.get(id)
-      if (task?.state.status === 'running') task.controller.abort(new Error('抓取已取消'))
+      const wasRunning = task?.state.status === 'running'
+      if (wasRunning) task.controller.abort(new CrawlCancelledError())
+
+      const holder = readCrawlRuntimeLock(runtime.dataDir, id)
+      if (holder?.crawlRunId && holder.pid !== process.pid) {
+        const nonce = writeCrawlCancelMarker(runtime.dataDir, id, holder.crawlRunId)
+        if (nonce) {
+          void requestCrawlCancellation(runtime.dataDir, id, holder.crawlRunId, nonce).catch(
+            () => undefined
+          )
+        }
+        if (!wasRunning) {
+          const externalRun = runtime.database.getCrawlRun(holder.crawlRunId)
+          return {
+            libraryId: id,
+            kind: externalRun?.kind ?? 'sync',
+            status: 'cancelled',
+            progress: externalRun?.progress ?? null,
+            error: '抓取已取消'
+          } satisfies ForegroundCrawlState
+        }
+      }
       return task?.state ?? null
     },
     clear() {

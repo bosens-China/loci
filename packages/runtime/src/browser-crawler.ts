@@ -3,7 +3,12 @@ import { accessSync, constants, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
-import { PooledBrowserCrawler, type CrawledPage, type RenderedPageRequest } from '@loci/core'
+import {
+  assertSafeTargetUrl,
+  PooledBrowserCrawler,
+  type CrawledPage,
+  type RenderedPageRequest
+} from '@loci/core'
 
 type PlaywrightModule = typeof import('playwright-core')
 type Browser = Awaited<ReturnType<PlaywrightModule['chromium']['launch']>>
@@ -40,7 +45,15 @@ export class LocalBrowserCrawler {
     if (this.closePromise) await this.closePromise
     if (!this.crawler) {
       configureBrowserPath(this.browsersPath)
-      this.crawler = new PooledBrowserCrawler({ executablePath: resolveHeadlessShellExecutable() })
+      this.crawler = new PooledBrowserCrawler({
+        executablePath: resolveHeadlessShellExecutable(),
+        guardRequest: async (targetUrl, navigation, pageRequest) => {
+          await assertSafeTargetUrl(targetUrl, {
+            originHostname: pageRequest.hostname,
+            allowBrowserInlineScheme: !navigation
+          })
+        }
+      })
     }
     return this.crawler.fetchPage(url, request)
   }

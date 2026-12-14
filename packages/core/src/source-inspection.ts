@@ -8,7 +8,8 @@ import {
 } from '@loci/shared'
 import { readGithubRepositoryMetadata } from './github-download.js'
 import { discoverLlmsEntries } from './llms.js'
-import { discoverOpenApiEntries } from './openapi.js'
+import { discoverOpenApiEntries, toOpenApiLogicalUrl } from './openapi.js'
+import { createOpenApiDocumentProjection } from './openapi-documents.js'
 import { discoverSitemapUrls } from './sitemap.js'
 import { normalizeScopePath } from './scope.js'
 import { getHostname, normalizeUrl } from './url.js'
@@ -30,7 +31,7 @@ export interface InspectSourceOptions {
 
 /**
  * 只读取轻量清单和仓库元数据，给调用方提供抓取规划依据；
- * 普通链接递归站点返回 unknown，不为估算提前完整抓取。
+ * 与 crawlSource 遵循一致的排除回退与 OpenAPI 派生篇数口径。
  */
 export async function inspectSource(options: InspectSourceOptions): Promise<SourceInspection> {
   const hardPageLimit = DOCUMENT_SOURCE_LIMITS.pageLimit.max
@@ -62,21 +63,32 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
   const url = normalizeUrl(options.url)
   const hostname = getHostname(url)
   const scopePath = normalizeScopePath(options.scopePath ?? '/')
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   const fetchImpl = options.fetch ?? fetch
+
   const llms = await discoverLlmsEntries(url, hostname, scopePath, hardPageLimit + 1, {
     fetchImpl,
     signal: options.signal
   })
-  if (llms.length) {
-    return inspectCandidates(options, url, hostname, scopePath, 'llms', llms.map(itemUrl))
+  const llmsUrls = llms.map(itemUrl)
+  if (hasUnexcludedCandidates(llmsUrls, isExcluded)) {
+    return inspectCandidates(isExcluded, url, hostname, scopePath, 'llms', llmsUrls)
   }
 
   const openapi = await discoverOpenApiEntries(url, hostname, {
     fetchImpl,
     signal: options.signal
   })
-  if (openapi.length) {
-    return inspectCandidates(options, url, hostname, scopePath, 'openapi', openapi.map(itemUrl))
+  const openApiSpecs = isExcluded ? openapi.filter((entry) => !isExcluded(entry.url)) : openapi
+  if (openApiSpecs.length) {
+    const projectedUrls: string[] = []
+    for (const doc of createOpenApiDocumentProjection(openApiSpecs).documents) {
+      projectedUrls.push(toOpenApiLogicalUrl(url, doc.relativePath))
+      if (projectedUrls.length > hardPageLimit) break
+    }
+    if (hasUnexcludedCandidates(projectedUrls, isExcluded)) {
+      return inspectCandidates(isExcluded, url, hostname, scopePath, 'openapi', projectedUrls)
+    }
   }
 
   const sitemap = await discoverSitemapUrls(
@@ -86,8 +98,8 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
     { fetchImpl, signal: options.signal },
     scopePath
   )
-  if (sitemap.length) {
-    return inspectCandidates(options, url, hostname, scopePath, 'sitemap', sitemap)
+  if (hasUnexcludedCandidates(sitemap, isExcluded)) {
+    return inspectCandidates(isExcluded, url, hostname, scopePath, 'sitemap', sitemap)
   }
 
   return {
@@ -106,8 +118,16 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
   }
 }
 
+function hasUnexcludedCandidates(
+  candidates: readonly string[],
+  isExcluded?: (url: string) => boolean
+): boolean {
+  if (!candidates.length) return false
+  return isExcluded ? candidates.some((candidate) => !isExcluded(candidate)) : true
+}
+
 function inspectCandidates(
-  options: InspectSourceOptions,
+  isExcluded: ((url: string) => boolean) | undefined,
   url: string,
   hostname: string,
   scopePath: string,
@@ -117,8 +137,8 @@ function inspectCandidates(
   const hardPageLimit = DOCUMENT_SOURCE_LIMITS.pageLimit.max
   const exceedsHardLimit = candidates.length > hardPageLimit
   const visible = candidates.slice(0, hardPageLimit + 1)
-  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   const excludedPages = isExcluded ? visible.filter(isExcluded).length : 0
+  const groupScope = discovery === 'openapi' ? '/' : scopePath
   return {
     url,
     hostname,
@@ -131,7 +151,7 @@ function inspectCandidates(
     excludedPages,
     exceedsHardLimit,
     hardPageLimit,
-    pathGroups: groupPaths(visible, scopePath)
+    pathGroups: groupPaths(visible, groupScope)
   }
 }
 
@@ -156,5 +176,14 @@ function groupPaths(urls: readonly string[], scopePath: string): SourcePathGroup
 }
 
 function segments(pathname: string): string[] {
-  return pathname.split('/').filter(Boolean)
+  return pathname
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        return segment
+      }
+    })
 }
