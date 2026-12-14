@@ -30,41 +30,23 @@ async function content(opts: DocOptions): Promise<string | undefined> {
   return opts.file === undefined ? opts.content : readFile(opts.file, 'utf8')
 }
 
-function isSectionIdForDocument(docId: string, sectionId: string): boolean {
-  const prefix = `${docId}:section:`
-  return sectionId.startsWith(prefix) && /^\d+$/u.test(sectionId.slice(prefix.length))
-}
-
-function validateSectionEditOptions(
-  docId: string,
+/**
+ * 确认前只校验目标小节，其余参数规则由 Runtime 统一校验。
+ * 携带 --operation-id 时跳过存在性检查，让已提交的同一操作可以由 Runtime 回执重放。
+ */
+function assertSectionTarget(
   sections: readonly { id: string }[],
-  opts: EditDocumentSectionInput & { section?: string; yes?: boolean }
+  opts: EditDocumentSectionInput & { section?: string }
 ): void {
   if (opts.action !== 'add' && !opts.section?.trim()) {
     throw new CliError('请通过 --section 指定目标小节 ID', 2)
   }
   if (
-    opts.level !== undefined &&
-    (!Number.isInteger(opts.level) || opts.level < 1 || opts.level > 6)
+    opts.section !== undefined &&
+    opts.operationId === undefined &&
+    !sections.some((item) => item.id === opts.section)
   ) {
-    throw new CliError('小节级别必须为 1 到 6', 2)
-  }
-  if (
-    (opts.action === 'add' || opts.heading !== undefined) &&
-    (!opts.heading?.trim() || /[\r\n]/u.test(opts.heading))
-  ) {
-    throw new CliError('小节标题必须为非空单行文本', 2)
-  }
-  if (opts.operationId !== undefined && !opts.operationId.trim()) {
-    throw new CliError('操作 ID 不能为空', 2)
-  }
-  if (opts.section !== undefined) {
-    if (!isSectionIdForDocument(docId, opts.section)) {
-      throw new CliError('小节不存在或与文档不匹配', 2)
-    }
-    if (!opts.yes && !sections.some((item) => item.id === opts.section)) {
-      throw new CliError('小节不存在或与文档不匹配', 2)
-    }
+    throw new CliError('小节不存在或与文档不匹配', 2)
   }
 }
 
@@ -98,10 +80,6 @@ export function registerEditCommands(program: Command): void {
       const markdown = await content(opts)
       const record = await withRuntime(async (r) => {
         const id = documentId(r, ref, opts.library)
-        if (opts.title !== undefined && !opts.title.trim()) throw new CliError('标题不能为空', 2)
-        if (opts.language !== undefined && !opts.language.trim()) {
-          throw new CliError('语言不能为空', 2)
-        }
         if (markdown !== undefined) {
           await confirmWrite(`覆盖文档「${ref}」的全文？`, opts.yes, isJsonOutput(command))
         }
@@ -146,7 +124,7 @@ export function registerEditCommands(program: Command): void {
         const record = await withRuntime(async (r) => {
           const id = documentId(r, ref, opts.library)
           const sections = r.listDocumentSections(id)
-          validateSectionEditOptions(id, sections, opts)
+          assertSectionTarget(sections, opts)
           if (opts.action === 'delete' || (opts.action === 'update' && markdown !== undefined)) {
             const action = opts.action === 'delete' ? '删除' : '覆盖'
             await confirmWrite(

@@ -104,8 +104,8 @@ it('文档和小节 CRUD 更新 FTS、保留操作幂等，并约束删除范围
     'en'
   )
   const ref = doc.id.slice(0, 8)
-  await expect(cli.json('doc', 'update', 'nonexistent-doc', '--content', 'x')).rejects.not.toThrow(
-    '--yes'
+  await expect(cli.json('doc', 'update', 'nonexistent-doc', '--content', 'x')).rejects.toThrow(
+    '未找到文档目标：nonexistent-doc'
   )
   await expect(cli.json('doc', 'update', ref, '--content', 'discarded')).rejects.toThrow('--yes')
   expect(
@@ -207,6 +207,7 @@ it('文档和小节 CRUD 更新 FTS、保留操作幂等，并约束删除范围
   ]
   await cli.json(...deleteSectionArgs)
   await cli.json(...deleteSectionArgs)
+  await expect(cli.json(...deleteSectionArgs.slice(0, -1))).rejects.toThrow('--yes')
   expect(await cli.json('search', 'needle')).toMatchObject({ total: 0 })
   await expect(cli.json('delete', 'Alpha', '--doc', '/guide')).rejects.toThrow('--yes')
   expect(await cli.json('delete', 'Alpha', '--doc', ref, '/guide', '--yes')).toMatchObject({

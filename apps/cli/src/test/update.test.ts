@@ -21,6 +21,7 @@ const cleanups: string[] = []
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   cleanups.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
 
@@ -136,9 +137,19 @@ describe('CLI update notification gating & upgrade contract', () => {
     }
 
     const entry = fileURLToPath(new URL('../index.ts', import.meta.url))
+    const isolatedRoot = mkdtempSync(join(tmpdir(), 'loci-setup-json-'))
+    cleanups.push(isolatedRoot)
     const exit = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
       const child = spawn(process.execPath, ['--import', 'tsx', entry, 'setup', '--json'], {
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          LOCI_DATA_DIR: join(isolatedRoot, 'data'),
+          LOCI_CACHE_DIR: join(isolatedRoot, 'cache'),
+          HOME: join(isolatedRoot, 'home'),
+          USERPROFILE: join(isolatedRoot, 'home'),
+          CODEX_HOME: join(isolatedRoot, 'home', '.codex')
+        }
       })
       let stdout = ''
       child.stdout.on('data', (chunk) => {
