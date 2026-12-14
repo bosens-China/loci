@@ -10,8 +10,7 @@ export const qualityScopeNames = [
   'shared',
   'runtime',
   'cli',
-  'web',
-  'docs'
+  'web'
 ] as const
 
 export type QualityScope = (typeof qualityScopeNames)[number]
@@ -29,8 +28,7 @@ function createScopes(): AffectedScopes {
     shared: false,
     runtime: false,
     cli: false,
-    web: false,
-    docs: false
+    web: false
   }
 }
 
@@ -73,14 +71,9 @@ function isRootConfig(path: string): boolean {
 function applyPath(scopes: AffectedScopes, rawPath: string): void {
   const path = rawPath.replace(/^\.\//, '')
 
-  // 内置 Skill 会随 CLI npm 包发布，不能按普通 Markdown 跳过。
+  // 内置 Skill 会随 CLI npm 包发布，并被 runtime 测试直接读取，不能按普通 Markdown 跳过。
   if (path.startsWith('.agents/skills/use-loci/')) {
-    mark(scopes, 'cli')
-    return
-  }
-
-  if (path.startsWith('apps/docs/') || path === '.github/workflows/docs-pages.yml') {
-    mark(scopes, 'docs')
+    mark(scopes, 'runtime', 'cli')
     return
   }
 

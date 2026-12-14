@@ -26,13 +26,13 @@ describe('detectAffectedScopes', () => {
     expect(listQualityScopes(scopes)).toEqual(['core', 'shared', 'runtime', 'cli', 'web'])
   })
 
-  it('内置 Skill 修改触发 CLI 检查和构建', () => {
+  it('内置 Skill 修改触发 Runtime 和 CLI 检查与构建', () => {
     const scopes = detectAffectedScopes([
       '.agents/skills/use-loci/SKILL.md',
       '.agents/skills/use-loci/agents/openai.yaml'
     ])
 
-    expect(listQualityScopes(scopes)).toEqual(['cli'])
+    expect(listQualityScopes(scopes)).toEqual(['runtime', 'cli'])
   })
 
   it('根配置和锁文件执行全量检查', () => {
@@ -45,15 +45,8 @@ describe('detectAffectedScopes', () => {
       'shared',
       'runtime',
       'cli',
-      'web',
-      'docs'
+      'web'
     ])
-  })
-
-  it('站点文档修改触发文档检查和构建', () => {
-    const scopes = detectAffectedScopes(['apps/docs/docs/cli.mdx'])
-
-    expect(listQualityScopes(scopes)).toEqual(['docs'])
   })
 
   it('普通 Markdown 修改不触发代码检查', () => {

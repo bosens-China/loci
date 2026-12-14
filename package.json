@@ -5,7 +5,7 @@
   "description": "Local-first documentation knowledge base for AI agents.",
   "author": "yliu",
   "license": "MIT",
-  "homepage": "https://bosens-china.github.io/loci/",
+  "homepage": "https://github.com/bosens-China/loci#readme",
   "bugs": {
     "url": "https://github.com/bosens-China/loci/issues"
   },
@@ -33,8 +33,6 @@
     "cli:test": "pnpm --filter @boses/cli test",
     "web:build": "pnpm --filter @loci/web build",
     "web:test": "pnpm --filter @loci/web test",
-    "docs:dev": "pnpm --filter @loci/docs dev",
-    "docs:build": "pnpm --filter @loci/docs build",
     "start": "pnpm dev",
     "dev": "tsx scripts/dev-web.mts",
     "dev:user": "tsx scripts/dev-web.mts --user-data",

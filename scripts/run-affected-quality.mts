@@ -12,8 +12,7 @@ const packageByScope: Partial<Record<QualityScope, string>> = {
   shared: '@loci/shared',
   runtime: '@loci/runtime',
   cli: '@boses/cli',
-  web: '@loci/web',
-  docs: '@loci/docs'
+  web: '@loci/web'
 }
 
 const directoryByScope: Partial<Record<QualityScope, string>> = {
@@ -22,8 +21,7 @@ const directoryByScope: Partial<Record<QualityScope, string>> = {
   shared: 'packages/shared',
   runtime: 'packages/runtime',
   cli: 'apps/cli',
-  web: 'apps/web',
-  docs: 'apps/docs'
+  web: 'apps/web'
 }
 
 export function parseQualityScopes(value: string): QualityScope[] {
@@ -55,8 +53,7 @@ export function createQualityCommands(scopes: readonly QualityScope[]): Command[
       { args: ['check:release-versions'] },
       { args: ['lint'] },
       { args: ['test'] },
-      { args: ['typecheck'] },
-      { args: ['docs:build'] }
+      { args: ['typecheck'] }
     ]
   }
 
@@ -71,14 +68,13 @@ export function createQualityCommands(scopes: readonly QualityScope[]): Command[
     )
   }
 
-  const testScopes = scopes.filter((scope) => packageByScope[scope] && scope !== 'docs')
-  if (testScopes.length > 0) commands.push({ args: [...packageFilters(testScopes), 'test'] })
-
-  const typecheckScopes = scopes.filter((scope) => packageByScope[scope])
-  if (typecheckScopes.length > 0) {
-    commands.push({ args: [...packageFilters(typecheckScopes), 'typecheck'] })
+  const packageScopes = scopes.filter((scope) => packageByScope[scope])
+  if (packageScopes.length > 0) {
+    commands.push(
+      { args: [...packageFilters(packageScopes), 'test'] },
+      { args: [...packageFilters(packageScopes), 'typecheck'] }
+    )
   }
-  if (scopes.includes('docs')) commands.push({ args: ['--filter', '@loci/docs', 'build'] })
   return commands
 }
 
