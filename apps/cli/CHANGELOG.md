@@ -1,5 +1,30 @@
 # Changelog
 
+## [3.2.0](https://github.com/bosens-China/loci/compare/cli-v3.1.0...cli-v3.2.0) (2026-12-14)
+
+
+### Features
+
+* **cli:** 新增 loci edit 命令以单独修改文档库配置 ([b5b6726](https://github.com/bosens-China/loci/commit/b5b6726004e487b6b33ca16c095402a6c2500fa7))
+* **skills:** 内置 use-loci 的 CLI 命令参考并移除官网外链 ([7deb784](https://github.com/bosens-China/loci/commit/7deb784e224600c7a50cfd5a303c528c4ae840da))
+
+
+### Bug Fixes
+
+* **cli:** 加固 Agent 规则符号链接安全、CLI JSON 交互契约与打包配置 ([69725e1](https://github.com/bosens-China/loci/commit/69725e1329d2fd9dd345d678b36abe34e5b75707))
+* **cli:** 按审校意见精简 doc 预校验并完善测试隔离 ([a90bc8f](https://github.com/bosens-China/loci/commit/a90bc8f4f542bdc5d397f4390aa197384081b418))
+* **crawl:** harden crawl discovery, SSRF, redirects, locks, and concurrency ([c8dc7a2](https://github.com/bosens-China/loci/commit/c8dc7a25c94de8bef552983ad2aa5db9a20a499c))
+* **crawl:** 修正批次间隔单位为毫秒并放行代理 Fake-IP 网段 ([ec5ebd0](https://github.com/bosens-China/loci/commit/ec5ebd0d4f70d89254ae433deebdedc6bfa0429b))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @loci/core bumped to 3.0.2
+    * @loci/runtime bumped to 3.2.0
+    * @loci/shared bumped to 3.1.1
+
 ## [3.1.0](https://github.com/bosens-China/loci/compare/cli-v3.0.0...cli-v3.1.0) (2026-11-27)
 
 
