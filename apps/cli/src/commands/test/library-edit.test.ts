@@ -23,15 +23,14 @@ afterEach(() => {
 })
 
 describe('loci edit 文档库配置命令', () => {
-  it('可修改名称、分类、版本与可空并发覆盖而不触发抓取', async () => {
+  it('可修改名称、分类与版本而不触发抓取，且拒绝已移除的机械爬虫参数', async () => {
     const dir = setupTempEnv()
     let sourceId = ''
     const runtime = createLocalRuntime({ dataDir: dir, cacheDir: dir })
     try {
       const created = runtime.createSource({
         name: 'React',
-        url: 'https://react.dev/learn',
-        httpConcurrency: 4
+        url: 'https://react.dev/learn'
       })
       sourceId = created.id
     } finally {
@@ -53,8 +52,6 @@ describe('loci edit 文档库配置命令', () => {
       '前端',
       '--version',
       'v19',
-      '--http-concurrency',
-      'inherit',
       '--json'
     ])
 
@@ -63,15 +60,16 @@ describe('loci edit 文档库配置命令', () => {
       name: string
       category: string
       version: string
-      httpConcurrency: number | null
     }
     expect(result).toMatchObject({
       id: sourceId,
       name: 'React 官方文档',
       category: '前端',
-      version: 'v19',
-      httpConcurrency: null
+      version: 'v19'
     })
+
+    await expect(runCli(['edit', sourceId, '--mode', 'http', '--json'])).rejects.toThrow()
+    await expect(runCli(['edit', sourceId, '--http-concurrency', '4', '--json'])).rejects.toThrow()
   })
 
   it('缩小收录范围在非交互模式缺少 --yes 时拦截，传 --yes 后生效并裁剪超范围文档', async () => {

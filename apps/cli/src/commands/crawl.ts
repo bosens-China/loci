@@ -6,14 +6,12 @@ import {
   normalizeExcludePathPattern,
   normalizeScopePath,
   type CrawlProgress,
-  type DocumentSource,
-  type FetchMode
+  type DocumentSource
 } from '@loci/shared'
-import { Option, type Command } from 'commander'
+import type { Command } from 'commander'
 import {
   jsonOption,
   output,
-  positive,
   withCancellation,
   withRuntime,
   type OutputOptions
@@ -32,10 +30,6 @@ interface CrawlOptions extends OutputOptions {
   name?: string
   scope?: string
   exclude?: string
-  pageLimit?: number
-  httpConcurrency?: number
-  browserConcurrency?: number
-  mode?: FetchMode
 }
 interface CrawlRequest extends CrawlTarget {
   source: DocumentSource
@@ -48,12 +42,8 @@ function crawlOptions(command: Command): Command {
     .option('--category <name>', '文档库分类，新分类将自动创建')
     .option('--version <ver>', '文档库版本')
     .option('--name <name>', '文档库名称')
-    .option('--scope <path>', '收录路径')
+    .option('--scope <path>', '收录路径（网页路径前缀或 GitHub 子目录）')
     .option('--exclude <pattern>', '排除路径正则')
-    .option('--http-concurrency <n>', 'HTTP 并发', positive)
-    .option('--browser-concurrency <n>', '浏览器并发', positive)
-    .option('--page-limit <n>', '整库抓取页数上限', positive)
-    .addOption(new Option('--mode <mode>', '抓取方式').choices(['auto', 'http', 'browser']))
 }
 
 function patch(opts: CrawlOptions) {
@@ -65,11 +55,7 @@ function patch(opts: CrawlOptions) {
     ...(opts.version !== undefined && { version: opts.version.trim() || null }),
     ...(opts.name !== undefined && { name: opts.name }),
     ...(scopePath !== undefined && { scopePath }),
-    ...(excludePathPattern !== undefined && { excludePathPattern }),
-    ...(opts.httpConcurrency !== undefined && { httpConcurrency: opts.httpConcurrency }),
-    ...(opts.browserConcurrency !== undefined && { browserConcurrency: opts.browserConcurrency }),
-    ...(opts.pageLimit !== undefined && { pageLimit: opts.pageLimit }),
-    ...(opts.mode !== undefined && { mode: opts.mode })
+    ...(excludePathPattern !== undefined && { excludePathPattern })
   }
 }
 
@@ -246,6 +232,7 @@ export function registerCrawlCommands(program: Command): void {
                 ({
                   url,
                   kind,
+                  scopePath,
                   discovery,
                   estimatedPages,
                   estimateKind,
@@ -254,6 +241,7 @@ export function registerCrawlCommands(program: Command): void {
                 }) => ({
                   url,
                   kind,
+                  scopePath,
                   discovery,
                   estimatedPages,
                   estimateKind,
@@ -301,7 +289,7 @@ export function registerCrawlCommands(program: Command): void {
         })
       }
     )
-  crawlOptions(program.command('update [libraries...]').description('更新指定文档库及抓取配置'))
+  crawlOptions(program.command('update [libraries...]').description('更新指定文档库及收录配置'))
     .option('--all', '更新全部可写库')
     .option('--pages <urls...>', '精确刷新指定页面')
     .action(async (refs: string[], opts: CrawlOptions & { all?: boolean; pages?: string[] }) => {

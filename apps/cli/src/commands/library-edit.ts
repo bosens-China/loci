@@ -3,15 +3,13 @@ import { SourceContentRemovalRequired } from '@loci/runtime'
 import {
   getSourcePatchContentRemovalRisk,
   normalizeExcludePathPattern,
-  normalizeScopePath,
-  type FetchMode
+  normalizeScopePath
 } from '@loci/shared'
-import { Option, type Command } from 'commander'
+import type { Command } from 'commander'
 import {
   isJsonOutput,
   jsonOption,
   output,
-  positive,
   withRuntime,
   type OutputOptions
 } from '../command-runtime.js'
@@ -27,16 +25,6 @@ interface LibraryEditOptions extends OutputOptions {
   url?: string
   scope?: string
   exclude?: string
-  mode?: FetchMode
-  pageLimit?: number
-  httpConcurrency?: string
-  browserConcurrency?: string
-  githubArchiveLimitMb?: string
-  githubMarkdownLimitMb?: string
-}
-
-function nullablePositive(value: string): number | null {
-  return value === 'inherit' ? null : positive(value)
 }
 
 function buildPatch(opts: LibraryEditOptions) {
@@ -50,46 +38,23 @@ function buildPatch(opts: LibraryEditOptions) {
     ...(opts.version !== undefined && { version: opts.version.trim() || null }),
     ...(url !== undefined && { url }),
     ...(scopePath !== undefined && { scopePath }),
-    ...(excludePathPattern !== undefined && { excludePathPattern }),
-    ...(opts.mode !== undefined && { mode: opts.mode }),
-    ...(opts.pageLimit !== undefined && { pageLimit: opts.pageLimit }),
-    ...(opts.httpConcurrency !== undefined && {
-      httpConcurrency: nullablePositive(opts.httpConcurrency)
-    }),
-    ...(opts.browserConcurrency !== undefined && {
-      browserConcurrency: nullablePositive(opts.browserConcurrency)
-    }),
-    ...(opts.githubArchiveLimitMb !== undefined && {
-      githubArchiveLimitMb: nullablePositive(opts.githubArchiveLimitMb)
-    }),
-    ...(opts.githubMarkdownLimitMb !== undefined && {
-      githubMarkdownLimitMb: nullablePositive(opts.githubMarkdownLimitMb)
-    })
+    ...(excludePathPattern !== undefined && { excludePathPattern })
   }
 }
 
-/** 仅修改文档库名称、分类、版本与抓取配置，不触发重新抓取，与 Web 编辑表单保持一致。 */
+/** 仅修改文档库名称、分类、版本与收录范围，不触发重新抓取，与 Web 编辑表单保持一致。 */
 export function registerLibraryEditCommand(program: Command): void {
   jsonOption(
     program
       .command('edit <library>')
-      .description('修改文档库名称、分类、版本或抓取配置（不触发抓取）')
+      .description('修改文档库名称、分类、版本或收录范围（不触发抓取）')
   )
     .option('--name <name>', '文档库名称')
     .option('--category <name>', '文档库分类，新分类将自动创建')
     .option('--version <ver>', '文档库版本')
     .option('--url <url>', '来源 URL')
-    .option('--scope <path>', '收录路径')
+    .option('--scope <path>', '收录路径（网页路径前缀或 GitHub 子目录）')
     .option('--exclude <pattern>', '排除路径正则，传空字符串可清除')
-    .addOption(new Option('--mode <mode>', '抓取方式').choices(['auto', 'http', 'browser']))
-    .option('--page-limit <n>', '整库抓取页数上限', positive)
-    .option('--http-concurrency <n|inherit>', 'HTTP 并发（inherit 恢复全局默认）')
-    .option('--browser-concurrency <n|inherit>', '浏览器并发（inherit 恢复全局默认）')
-    .option('--github-archive-limit-mb <n|inherit>', 'GitHub 压缩包上限 MB（inherit 恢复全局默认）')
-    .option(
-      '--github-markdown-limit-mb <n|inherit>',
-      'GitHub Markdown 提取上限 MB（inherit 恢复全局默认）'
-    )
     .option('--yes', '确认可能裁剪已有正文的配置变更')
     .action(async (ref: string, opts: LibraryEditOptions, command: Command) => {
       const changes = buildPatch(opts)

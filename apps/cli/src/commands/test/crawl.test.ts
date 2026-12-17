@@ -56,18 +56,19 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
   const base = `http://127.0.0.1:${address.port}`
   try {
     expect(await cli.json('fetch', base, '--inspect')).toMatchObject([
-      { discovery: 'llms', estimatedPages: 1, pathGroups: [{ path: '/guide.md', pages: 1 }] }
+      {
+        scopePath: '/',
+        discovery: 'llms',
+        estimatedPages: 1,
+        estimateKind: 'exact',
+        excludedPages: 0,
+        pathGroups: [{ path: '/guide.md', pages: 1 }]
+      }
     ])
     expect(existsSync(join(cli.root(), 'data'))).toBe(false)
-    const result = await childCli(
-      'fetch',
-      base,
-      '--wait',
-      '--http-concurrency',
-      '2',
-      '--browser-concurrency',
-      '3'
-    ).done
+    const rejectedFlag = await childCli('fetch', base, '--http-concurrency', '2').done
+    expect(rejectedFlag.code).toBe(2)
+    const result = await childCli('fetch', base, '--wait').done
     expect(result).toMatchObject({
       code: 0,
       value: [{ status: 'completed', succeeded: 1, failed: 0 }]
@@ -76,12 +77,10 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
     const [source] = await cli.json<{ id: string; name: string }[]>('list')
     expect(source).toMatchObject({ category: '未分类', version: 'latest' })
     const id = source!.id
-    const savedConfig = () => withRuntime((runtime) => runtime.database.getSourceConfig(id))
-    expect(await savedConfig()).toMatchObject({ httpConcurrency: 2, browserConcurrency: 3 })
     expect(await cli.json('status')).toMatchObject([
       { libraryId: id, status: 'completed', progress: { processed: 1, succeeded: 1 } }
     ])
-    const hidden = await cli.json('fetch', base, base + '/extra', '--mode', 'http', '--wait')
+    const hidden = await cli.json('fetch', base, base + '/extra', '--wait')
     expect(hidden).toMatchObject([{ status: 'completed', succeeded: 2, failed: 0 }])
     expect(await withRuntime((r) => r.database.listExplicitPageTargets(id))).toMatchObject([
       { url: base + '/extra', status: 'current' }
@@ -96,16 +95,9 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
       'latest',
       '--name',
       'Local',
-      '--mode',
-      'http',
-      '--http-concurrency',
-      '3',
-      '--browser-concurrency',
-      '4',
       '--pages',
       base + '/extra'
     )
-    expect(await savedConfig()).toMatchObject({ httpConcurrency: 3, browserConcurrency: 4 })
     expect(await cli.json('list', '--category', '更新分类', '--version', 'latest')).toMatchObject([
       { id, category: '更新分类', version: 'latest' }
     ])

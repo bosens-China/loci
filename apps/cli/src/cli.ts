@@ -1,6 +1,5 @@
 import { Command, CommanderError } from 'commander'
 import { CliError } from './errors.js'
-import { registerBrowserCommands } from './commands/browser.js'
 import { registerModelCommands } from './commands/model.js'
 import { registerCategoryCommands } from './commands/category.js'
 import { registerConfigCommands } from './commands/config.js'
@@ -10,7 +9,6 @@ import { registerEditCommands } from './commands/doc.js'
 import { registerLibraryEditCommand } from './commands/library-edit.js'
 import { registerQueryCommands } from './commands/query.js'
 import { registerSetupCommand } from './commands/setup.js'
-import { registerSkillsCommands } from './commands/skills.js'
 import { registerUpgradeCommand } from './commands/upgrade.js'
 import { registerWebCommand } from './web.js'
 import {
@@ -39,8 +37,6 @@ export function createProgram(json = false): Command {
   registerEditCommands(program)
   registerLibraryEditCommand(program)
   registerWebCommand(program)
-  registerSkillsCommands(program)
-  registerBrowserCommands(program)
   registerModelCommands(program)
   registerConfigCommands(program)
   registerDataCommands(program)
