@@ -19,8 +19,14 @@ import {
   updateLibrary
 } from '@/api/libraries'
 import { getLocalLibraryRemovalWarning } from '@/components/library/library-form'
-import { SourceAdvancedFields } from './SourceAdvancedFields'
-import { inferDefaultName, toSourceInput, type SourceFormValue } from './source-form'
+import {
+  buildScopePathOptions,
+  inferDefaultName,
+  inferGithubDefaultScopePath,
+  toSourceInput,
+  validateScopePathField,
+  type SourceFormValue
+} from './source-form'
 
 interface SourceFormModalProps {
   editing: LibrarySummary | DocumentSource | 'new' | null
@@ -31,21 +37,22 @@ interface SourceFormModalProps {
 
 type FetchTargetMode = 'source' | 'explicit'
 
-/** 新增与编辑文档库弹窗：支持输入 URL 无感直抓、预先探测规模、展开高级设置及精确页面抓取。 */
+/** 新增与编辑文档库弹窗：聚焦来源地址、规模探测、分类版本与收录路径，移除底层抓取旋钮。 */
 export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element {
   const { message, modal } = App.useApp()
   const client = useQueryClient()
   const [form] = Form.useForm<SourceFormValue & { explicitUrlsText?: string }>()
   const [inspection, setInspection] = useState<SourceInspection | null>(null)
-  const [showAdvanced, setShowAdvanced] = useState(false)
   const [fetchTargetMode, setFetchTargetMode] = useState<FetchTargetMode>('source')
   const [nameManuallyEdited, setNameManuallyEdited] = useState(false)
+  const [scopeManuallyEdited, setScopeManuallyEdited] = useState(false)
 
   const url = Form.useWatch('url', form) ?? ''
   const current = typeof props.editing === 'object' ? props.editing : null
   const isEditing = current !== null
   const isGithub = Boolean(parseGithubRepositoryUrl(url))
   const effectiveTargetMode: FetchTargetMode = isGithub ? 'source' : fetchTargetMode
+  const scopeOptions = buildScopePathOptions(url, inspection)
 
   const invalidateLibraryCaches = (): void => {
     void client.invalidateQueries({ queryKey: ['categories'] })
@@ -68,7 +75,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
   // 保存与抓取操作
   const save = useMutation({
     mutationFn: async (values: SourceFormValue & { explicitUrlsText?: string }) => {
-      const input = toSourceInput(values)
+      const input = toSourceInput(values, current)
       if (current) return updateLibrary(current.id, input)
 
       const created = await createLibrary(input)
@@ -102,30 +109,27 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
 
   const handleInspect = async (): Promise<void> => {
     try {
-      const valid = await form.validateFields(['url'])
-      const currentValues = form.getFieldsValue()
+      const valid = await form.validateFields(['url', 'scopePath'])
       inspect.mutate({
         url: valid.url.trim(),
-        scopePath: currentValues.scopePath?.trim() || undefined,
-        excludePathPattern: currentValues.excludePathPattern?.trim() || null
+        scopePath: valid.scopePath?.trim() || undefined,
+        excludePathPattern: current?.excludePathPattern ?? null
       })
     } catch {
-      void message.warning('请先输入有效的起始 URL')
+      void message.warning('请先输入有效的起始 URL 与收录路径')
     }
   }
 
   const handleSubmit = async (): Promise<void> => {
     let values: SourceFormValue & { explicitUrlsText?: string }
     try {
-      await form.validateFields()
-      // 保留折叠面板内的旧配置和已经输入的值，单独修改标签不会改变抓取范围。
-      values = form.getFieldsValue(true)
+      values = await form.validateFields()
     } catch {
       return
     }
 
     if (current) {
-      const input = toSourceInput(values)
+      const input = toSourceInput(values, current)
       const warning = getLocalLibraryRemovalWarning(current, {
         kind: input.kind ?? current.kind,
         url: input.url,
@@ -148,17 +152,23 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
     save.mutate(values)
   }
 
-  const initialValues: Partial<SourceFormValue> = current ?? {
-    mode: DOCUMENT_SOURCE_DEFAULTS.mode,
-    pageLimit: DOCUMENT_SOURCE_DEFAULTS.pageLimit,
-    scopePath: DOCUMENT_SOURCE_DEFAULTS.scopePath
-  }
+  const initialValues: Partial<SourceFormValue> = current
+    ? {
+        url: current.url,
+        name: current.name,
+        category: current.category,
+        version: current.version,
+        scopePath: current.scopePath
+      }
+    : {
+        scopePath: DOCUMENT_SOURCE_DEFAULTS.scopePath
+      }
 
   return (
     <Modal
       open={props.editing !== null}
       title={current ? `编辑文档库：${current.name}` : '添加并抓取文档库'}
-      width={600}
+      width={560}
       okText={isEditing ? '保存修改' : '立即抓取'}
       cancelText="取消"
       confirmLoading={save.isPending}
@@ -171,11 +181,14 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
         layout="vertical"
         initialValues={initialValues}
         onValuesChange={(changed) => {
-          if ('url' in changed || 'scopePath' in changed || 'excludePathPattern' in changed) {
+          if ('url' in changed || 'scopePath' in changed) {
             setInspection(null)
           }
           if ('name' in changed) {
             setNameManuallyEdited(Boolean(changed.name?.trim()))
+          }
+          if ('scopePath' in changed) {
+            setScopeManuallyEdited(Boolean(changed.scopePath?.trim()))
           }
           if ('url' in changed) {
             const nextUrl = changed.url ?? ''
@@ -184,6 +197,12 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
             }
             if (!isEditing && !nameManuallyEdited) {
               form.setFieldValue('name', inferDefaultName(nextUrl))
+            }
+            if (!isEditing && !scopeManuallyEdited) {
+              form.setFieldValue(
+                'scopePath',
+                inferGithubDefaultScopePath(nextUrl) ?? DOCUMENT_SOURCE_DEFAULTS.scopePath
+              )
             }
           }
         }}
@@ -214,7 +233,7 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
           ]}
           extra={
             isGithub
-              ? '支持任意公开 GitHub 仓库，自动同步 Markdown 文档。'
+              ? '支持任意公开 GitHub 仓库或子目录链接，自动同步 Markdown 文档。'
               : '输入文档站点首页或子目录，自动识别 llms.txt、OpenAPI 或 HTML。'
           }
         >
@@ -234,9 +253,16 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
             description={
               inspection.pathGroups?.length ? (
                 <div className="mt-1 flex flex-wrap gap-1">
-                  {inspection.pathGroups.slice(0, 4).map((g) => (
-                    <Tag key={g.path} className="text-[10px]">
-                      {g.path} ({g.pages}页)
+                  {inspection.pathGroups.slice(0, 6).map((group) => (
+                    <Tag
+                      key={group.path}
+                      className="cursor-pointer text-[10px]"
+                      onClick={() => {
+                        setScopeManuallyEdited(true)
+                        form.setFieldValue('scopePath', group.path)
+                      }}
+                    >
+                      {group.path} ({group.pages}页)
                     </Tag>
                   ))}
                 </div>
@@ -300,11 +326,40 @@ export function SourceFormModal(props: SourceFormModalProps): React.JSX.Element 
           </div>
         )}
 
-        <SourceAdvancedFields
-          isGithub={isGithub}
-          expanded={showAdvanced}
-          onToggle={() => setShowAdvanced(!showAdvanced)}
-        />
+        {effectiveTargetMode === 'source' && (
+          <Form.Item
+            name="scopePath"
+            label="收录路径（可选）"
+            rules={[
+              {
+                validator: async (_, value: unknown) => {
+                  const err = validateScopePathField(value)
+                  if (err) throw new Error(err)
+                }
+              }
+            ]}
+            extra={
+              isGithub
+                ? '默认 / 收录整个仓库，也可限定如 /docs 子目录。'
+                : '默认 / 收录整站，也可从候选项或探测结果选择子路径。'
+            }
+            className="mb-0"
+          >
+            <AutoComplete
+              allowClear
+              placeholder="/（默认全部内容）"
+              options={scopeOptions}
+              filterOption={(inputValue, option) =>
+                String(option?.value ?? '')
+                  .toLowerCase()
+                  .includes(inputValue.trim().toLowerCase()) ||
+                String(option?.label ?? '')
+                  .toLowerCase()
+                  .includes(inputValue.trim().toLowerCase())
+              }
+            />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   )

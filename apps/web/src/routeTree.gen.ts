@@ -13,7 +13,6 @@ import { Route as SplatRouteImport } from './routes/$'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app.index'
 import { Route as AppAgentsRouteImport } from './routes/_app.agents'
-import { Route as AppBrowserRouteImport } from './routes/_app.browser'
 import { Route as AppDocumentsRouteImport } from './routes/_app.documents'
 import { Route as AppLibraryRouteImport } from './routes/_app.library'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
@@ -36,11 +35,6 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppAgentsRoute = AppAgentsRouteImport.update({
   id: '/agents',
   path: '/agents',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppBrowserRoute = AppBrowserRouteImport.update({
-  id: '/browser',
-  path: '/browser',
   getParentRoute: () => AppRoute,
 } as any)
 const AppDocumentsRoute = AppDocumentsRouteImport.update({
@@ -68,7 +62,6 @@ export interface FileRoutesByFullPath {
   '/$': typeof SplatRoute
   '/': typeof AppIndexRoute
   '/agents': typeof AppAgentsRoute
-  '/browser': typeof AppBrowserRoute
   '/documents': typeof AppDocumentsRoute
   '/library': typeof AppLibraryRoute
   '/settings': typeof AppSettingsRoute
@@ -77,7 +70,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/$': typeof SplatRoute
   '/agents': typeof AppAgentsRoute
-  '/browser': typeof AppBrowserRoute
   '/documents': typeof AppDocumentsRoute
   '/library': typeof AppLibraryRoute
   '/settings': typeof AppSettingsRoute
@@ -89,7 +81,6 @@ export interface FileRoutesById {
   '/$': typeof SplatRoute
   '/_app': typeof AppRouteWithChildren
   '/_app/agents': typeof AppAgentsRoute
-  '/_app/browser': typeof AppBrowserRoute
   '/_app/documents': typeof AppDocumentsRoute
   '/_app/library': typeof AppLibraryRoute
   '/_app/settings': typeof AppSettingsRoute
@@ -102,7 +93,6 @@ export interface FileRouteTypes {
     | '/$'
     | '/'
     | '/agents'
-    | '/browser'
     | '/documents'
     | '/library'
     | '/settings'
@@ -111,7 +101,6 @@ export interface FileRouteTypes {
   to:
     | '/$'
     | '/agents'
-    | '/browser'
     | '/documents'
     | '/library'
     | '/settings'
@@ -122,7 +111,6 @@ export interface FileRouteTypes {
     | '/$'
     | '/_app'
     | '/_app/agents'
-    | '/_app/browser'
     | '/_app/documents'
     | '/_app/library'
     | '/_app/settings'
@@ -165,13 +153,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentsRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/browser': {
-      id: '/_app/browser'
-      path: '/browser'
-      fullPath: '/browser'
-      preLoaderRoute: typeof AppBrowserRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/documents': {
       id: '/_app/documents'
       path: '/documents'
@@ -205,7 +186,6 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppAgentsRoute: typeof AppAgentsRoute
-  AppBrowserRoute: typeof AppBrowserRoute
   AppDocumentsRoute: typeof AppDocumentsRoute
   AppLibraryRoute: typeof AppLibraryRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -215,7 +195,6 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppAgentsRoute: AppAgentsRoute,
-  AppBrowserRoute: AppBrowserRoute,
   AppDocumentsRoute: AppDocumentsRoute,
   AppLibraryRoute: AppLibraryRoute,
   AppSettingsRoute: AppSettingsRoute,
