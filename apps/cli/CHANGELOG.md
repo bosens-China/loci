@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.3.0](https://github.com/bosens-China/loci/compare/cli-v3.2.1...cli-v3.3.0) (2026-12-17)
+
+
+### Features
+
+* **cli:** 支持交互式多选、路径文档定位与更清晰的中文终端输出 ([5cb06c7](https://github.com/bosens-China/loci/commit/5cb06c771629f6c375b979e932fea79132afb1d3))
+
+
+### Bug Fixes
+
+* **core:** 改用纯 JS 版 @mdream/js 避免 Windows 全局升级文件锁警告 ([a341d9b](https://github.com/bosens-China/loci/commit/a341d9bd67501708fa6eb043c4bb5bd519c4ac7f))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @loci/core bumped to 3.1.1
+    * @loci/runtime bumped to 3.3.1
+
 ## [3.2.1](https://github.com/bosens-China/loci/compare/cli-v3.2.0...cli-v3.2.1) (2026-12-17)
 
 
