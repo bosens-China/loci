@@ -15,14 +15,16 @@
 ```bash
 npm install -g @boses/cli
 
-# 交互选择客户端，或一键同步全部已检测到的客户端
+# 交互多选客户端、一次指定多个客户端，或一键同步全部已检测到的客户端
 loci setup
 loci setup --all
-loci setup codex
+loci setup codex cursor
 
-# 查看接入状态或移除接入
+# 查看接入状态，或交互多选 / 批量移除接入
 loci setup status
+loci setup remove
 loci setup remove codex
+loci setup remove --all
 ```
 
 Loci 的 AI 接入采用 [AgentWeave](https://github.com/bosens-China/AgentWeave) 插件格式打包。如果你本机已在使用 AgentWeave，也可以直接通过 `npx @agentweave/install bosens-China/loci --all` 或 `agentweave` 安装和管理。

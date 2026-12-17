@@ -61,20 +61,23 @@ loci doc section <doc> --library <lib> --action add --heading "小节" --level 2
 loci doc section <doc> --library <lib> --action update --section <id> --content "正文" --yes --json
 loci doc section <doc> --library <lib> --action delete --section <id> --yes --json
 loci delete <lib> --doc <targets...> --yes --json
-loci delete <lib> --yes --json
+loci delete <lib...> --yes --json
 ```
 
-- 小节结构变更后须重新运行 `loci doc sections` 获取最新小节 ID；安全重试沿用同一个 `--operation-id`。
+- `doc update`、`doc sections` 与 `doc section` 的 `<doc>` 支持文档 ID、唯一短 ID 或以 `/` 开头的单篇精确文档路径（重名时配合 `--library`）；小节结构变更后须重新运行 `loci doc sections` 获取最新小节 ID，安全重试沿用同一个 `--operation-id`。
+- `delete` 支持一次删除一个或多个文档库；指定 `--doc` 时仅允许单个文档库。
 
 ## Agent 接入
 
 ```bash
-loci setup <client> --json
+loci setup [clients...] --json
+loci setup --all --json
 loci setup status [client] --json
-loci setup remove <client> --yes --json
+loci setup remove [clients...] --yes --json
+loci setup remove --all --yes --json
 ```
 
-- 支持的客户端：`codex`、`claude`、`cursor`、`antigravity`、`pi`。
+- 支持的客户端：`codex`、`claude`、`cursor`、`antigravity`、`pi`；无参数在交互终端提供多选菜单。
 
 ## 备份、模型与设置
 
@@ -84,10 +87,12 @@ loci data import ./backup.zip --yes --json
 loci data clear-documents --yes --json
 loci data clear-sources --yes --json
 loci model list --json
-loci model install minilm
+loci model install minilm bge-m3
 loci config list --json
 loci config set theme dark
 ```
+
+- `model install` 支持一次指定一个或多个模型，无参数在交互终端提供受支持模型的多选菜单。
 
 - `data import` 默认合并导入；仅在用户明确要求全量替换时加 `--replace-all --yes`。
 - 环境变量 `LOCI_DATA_DIR` 与 `LOCI_CACHE_DIR` 可覆盖数据与缓存目录。
