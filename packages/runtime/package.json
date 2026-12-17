@@ -18,7 +18,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@agentweave/install": "^0.5.0",
+    "@agentweave/install": "^0.5.1",
     "@loci/core": "workspace:*",
     "@loci/shared": "workspace:*",
     "drizzle-orm": "1.0.0-rc.4",

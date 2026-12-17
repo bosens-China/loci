@@ -7,3 +7,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@agentweave/core@0.5.0'
+  - '@agentweave/install@0.5.1'
