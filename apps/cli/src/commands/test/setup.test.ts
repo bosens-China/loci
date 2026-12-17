@@ -5,6 +5,7 @@ import type { AgentIntegrationActionResult, AgentIntegrationStatus } from '@loci
 import { describe, expect, it, vi } from 'vitest'
 import { resolveCliPluginResourceDir } from '../../plugin-resources.js'
 import * as cliRuntime from '../../runtime.js'
+import * as ui from '../../ui.js'
 import { cliFixture } from './fixture.js'
 
 const cli = cliFixture()
@@ -146,5 +147,82 @@ describe('CLI setup 命令', () => {
     expect(readFileSync(claudeRules, 'utf8')).not.toContain('<!-- loci:start -->')
 
     await expect(cli.json('setup', 'cursor', '--all')).rejects.toThrow('--all')
+    await expect(cli.json('setup', 'remove', 'cursor', '--all')).rejects.toThrow('--all')
+  })
+
+  it('支持多客户端批量接入/移除、中文状态文本及空移除直接返回', async () => {
+    const agentHome = join(cli.root(), 'multi-home')
+    stubIsolatedAgentHome(agentHome)
+
+    // 无任何已接入客户端时直接友好返回，不进入确认或报错
+    expect(await cli.json('setup', 'remove')).toEqual({ targets: [], results: [] })
+    expect((await cli.text('setup', 'remove')).trim()).toBe('当前没有已接入的客户端')
+
+    const batch = await cli.json<{
+      targets: string[]
+      results: AgentIntegrationActionResult[]
+      failures: Array<{ client: string; error: string }>
+    }>('setup', 'cursor', 'pi', 'cursor')
+    expect(batch.targets).toEqual(['cursor', 'pi'])
+    expect(batch.failures).toEqual([])
+    expect(batch.results.every((item) => item.status.status === 'installed')).toBe(true)
+
+    // 人类文本展示中文状态标签，--json 仍保留原始枚举
+    const statusText = await cli.text('setup', 'status', 'cursor')
+    expect(statusText).toContain('已接入')
+    expect(statusText).not.toContain('installed')
+    expect(await cli.json<AgentIntegrationStatus>('setup', 'status', 'cursor')).toMatchObject({
+      client: 'cursor',
+      status: 'installed'
+    })
+
+    await expect(cli.json('setup', 'remove', 'cursor', 'pi')).rejects.toThrow('--yes')
+    const removedBatch = await cli.json<{
+      targets: string[]
+      results: AgentIntegrationActionResult[]
+      failures: Array<{ client: string; error: string }>
+    }>('setup', 'remove', 'cursor', 'pi', '--yes')
+    expect(removedBatch.targets).toEqual(['cursor', 'pi'])
+    expect(removedBatch.failures).toEqual([])
+    expect(removedBatch.results.every((item) => item.status.status === 'missing')).toBe(true)
+
+    // 重新接入后使用 remove --all --yes 一次性移除
+    await cli.json('setup', 'cursor', 'antigravity')
+    await expect(cli.json('setup', 'remove', '--all')).rejects.toThrow('--yes')
+    const removedAll = await cli.json<{
+      targets: string[]
+      results: AgentIntegrationActionResult[]
+    }>('setup', 'remove', '--all', '--yes')
+    expect(removedAll.targets).toEqual(['cursor', 'antigravity'])
+  })
+
+  it('无参数交互多选默认勾选已检测可用客户端，移除时仅列出可移除项', async () => {
+    const agentHome = join(cli.root(), 'interactive-home')
+    stubIsolatedAgentHome(agentHome)
+    mkdirSync(join(agentHome, '.cursor'), { recursive: true })
+
+    const selectSpy = vi.spyOn(ui, 'selectMany').mockResolvedValueOnce(['cursor'])
+    const setupText = await cli.text('setup')
+    expect(selectSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValues: ['cursor'],
+        choices: expect.arrayContaining([
+          expect.objectContaining({ value: 'cursor', hint: '已检测到 · 未接入' })
+        ])
+      })
+    )
+    expect(setupText).toContain('Cursor (cursor): 已接入')
+
+    selectSpy.mockResolvedValueOnce(['cursor'])
+    const confirmSpy = vi.spyOn(ui, 'confirmWrite').mockResolvedValueOnce(undefined)
+    const removeText = await cli.text('setup', 'remove')
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        choices: [expect.objectContaining({ value: 'cursor' })],
+        initialValues: ['cursor']
+      })
+    )
+    expect(confirmSpy).toHaveBeenCalledWith('移除 Cursor 的 Loci 接入配置？', undefined, false)
+    expect(removeText).toContain('Cursor (cursor): 未接入')
   })
 })

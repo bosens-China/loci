@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalRuntime, type LocalRuntime } from '@loci/runtime'
 import { describe, expect, it as base } from 'vitest'
-import { library } from '../resources.js'
+import { documentId, library } from '../resources.js'
 
 const it = base.extend<{ runtime: LocalRuntime }>({
   runtime: async ({}, provide) => {
@@ -68,5 +68,33 @@ describe('CLI 文档库引用', () => {
     const v2 = runtime.createSource({ ...source, version: 'v2' })
 
     expect(library(runtime, '@scope/pkg@v2').id).toBe(v2.id)
+  })
+
+  it('documentId 支持单篇精确路径与 .md 互配，拒绝目录子树和跨库歧义路径', ({ runtime }) => {
+    const alpha = runtime.createSource({ name: 'Alpha', url: 'https://alpha.test' })
+    const beta = runtime.createSource({ name: 'Beta', url: 'https://beta.test' })
+    const start = runtime.createDocument(alpha.id, {
+      path: '/guide/start.md',
+      title: 'Start',
+      content: '# Start'
+    })
+    const sharedA = runtime.createDocument(alpha.id, {
+      path: '/guide/intro',
+      title: 'Intro A',
+      content: '# A'
+    })
+    const sharedB = runtime.createDocument(beta.id, {
+      path: '/guide/intro',
+      title: 'Intro B',
+      content: '# B'
+    })
+
+    expect(documentId(runtime, '/guide/start.md')).toBe(start.id)
+    expect(documentId(runtime, '/guide/start')).toBe(start.id)
+    expect(documentId(runtime, '/guide/start/')).toBe(start.id)
+    expect(() => documentId(runtime, '/guide')).toThrow('未找到文档：/guide')
+    expect(() => documentId(runtime, '/guide/intro')).toThrow('文档路径不唯一')
+    expect(documentId(runtime, '/guide/intro', 'Alpha')).toBe(sharedA.id)
+    expect(documentId(runtime, '/guide/intro.md', 'Beta')).toBe(sharedB.id)
   })
 })

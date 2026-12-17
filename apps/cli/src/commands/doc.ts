@@ -30,6 +30,17 @@ async function content(opts: DocOptions): Promise<string | undefined> {
   return opts.file === undefined ? opts.content : readFile(opts.file, 'utf8')
 }
 
+function formatDocumentLine(verb: string, doc: ReturnType<typeof documentSummary>): string {
+  return `${verb}\t${doc.id}\t${doc.path}\t${doc.title}`
+}
+
+function formatSectionsText(
+  sections: readonly { id: string; title: string; level: number; charCount: number }[]
+): string {
+  if (!sections.length) return '暂无小节'
+  return sections.map((s) => `${s.id}\tH${s.level}\t${s.title}\t${s.charCount} 字`).join('\n')
+}
+
 /**
  * 确认前只校验目标小节，其余参数规则由 Runtime 统一校验。
  * 携带 --operation-id 时跳过存在性检查，让已提交的同一操作可以由 Runtime 回执重放。
@@ -68,10 +79,10 @@ export function registerEditCommands(program: Command): void {
             content: markdown
           })
         )
-        output(command, documentSummary(record))
+        output(command, documentSummary(record), (d) => formatDocumentLine('已创建文档', d))
       }
     )
-  contentOptions(doc.command('update <doc>').description('修改文档'))
+  contentOptions(doc.command('update <doc>').description('修改文档（支持文档 ID、短 ID 或路径）'))
     .option('--library <lib>', '限定文档库')
     .option('--title <title>', '标题')
     .option('--language <lang>', '语言')
@@ -89,9 +100,9 @@ export function registerEditCommands(program: Command): void {
           content: markdown
         })
       })
-      output(command, documentSummary(record))
+      output(command, documentSummary(record), (d) => formatDocumentLine('已更新文档', d))
     })
-  jsonOption(doc.command('sections <doc>').description('列出文档小节'))
+  jsonOption(doc.command('sections <doc>').description('列出文档小节（支持文档 ID、短 ID 或路径）'))
     .option('--library <lib>', '限定文档库')
     .action(async (ref: string, opts: DocOptions, command: Command) => {
       const sections = await withRuntime((r) =>
@@ -99,10 +110,13 @@ export function registerEditCommands(program: Command): void {
       )
       output(
         command,
-        sections.map(({ id, title, level, charCount }) => ({ id, title, level, charCount }))
+        sections.map(({ id, title, level, charCount }) => ({ id, title, level, charCount })),
+        formatSectionsText
       )
     })
-  contentOptions(doc.command('section <doc>').description('增删改文档小节'))
+  contentOptions(
+    doc.command('section <doc>').description('增删改文档小节（支持文档 ID、短 ID 或路径）')
+  )
     .addOption(
       new Option('--action <action>', '小节操作')
         .choices(['add', 'update', 'delete'])
@@ -142,33 +156,64 @@ export function registerEditCommands(program: Command): void {
             operationId: opts.operationId
           })
         })
-        output(command, documentSummary(record))
+        output(command, documentSummary(record), (d) => formatDocumentLine('已更新小节', d))
       }
     )
 
-  jsonOption(program.command('delete <library>').description('删除文档库，或只删除指定文档及子树'))
-    .option('--doc <targets...>', '文档 ID 或子树路径')
+  jsonOption(
+    program
+      .command('delete <libraries...>')
+      .description('删除一个或多个文档库，或删除单库内的指定文档及子树')
+  )
+    .option('--doc <targets...>', '文档 ID 或子树路径（仅支持单个文档库）')
     .option('--yes', '跳过确认')
     .action(
       async (
-        ref: string,
+        refs: string[],
         opts: OutputOptions & { doc?: string[]; yes?: boolean },
         command: Command
       ) => {
-        const result = await withRuntime(async (r) => {
-          const source = library(r, ref)
-          await confirmWrite(
-            opts.doc
-              ? `从 ${source.name} 删除 ${opts.doc.join('、')}？`
-              : `删除整个文档库 ${source.name}？`,
-            opts.yes,
-            isJsonOutput(command)
+        const json = isJsonOutput(command)
+        if (opts.doc && refs.length > 1) {
+          throw new CliError('--doc 仅支持指定单个文档库', 2)
+        }
+        if (opts.doc) {
+          const { source, result } = await withRuntime(async (r) => {
+            const target = library(r, refs[0]!)
+            await confirmWrite(`从 ${target.name} 删除 ${opts.doc!.join('、')}？`, opts.yes, json)
+            return {
+              source: target,
+              result: { libraryId: target.id, ...r.deleteDocuments(target.id, opts.doc!) }
+            }
+          })
+          output(command, result, (res) => `已从 ${source.name} 删除 ${res.deleted} 篇文档`)
+          return
+        }
+
+        const deleted = await withRuntime(async (r) => {
+          const unique = new Map(
+            refs.map((ref) => {
+              const source = library(r, ref)
+              return [source.id, source] as const
+            })
           )
-          if (opts.doc) return { libraryId: source.id, ...r.deleteDocuments(source.id, opts.doc) }
-          r.deleteLibrary(source.id)
-          return { libraryId: source.id, deleted: true }
+          const sources = [...unique.values()]
+          await confirmWrite(
+            `删除整个文档库 ${sources.map((s) => s.name).join('、')}？`,
+            opts.yes,
+            json
+          )
+          for (const source of sources) r.deleteLibrary(source.id)
+          return sources
         })
-        output(command, result)
+
+        const payload =
+          deleted.length === 1
+            ? { libraryId: deleted[0]!.id, deleted: true }
+            : deleted.map((source) => ({ libraryId: source.id, deleted: true }))
+        output(command, payload, () =>
+          deleted.map((source) => `已删除文档库 ${source.name}（${source.id}）`).join('\n')
+        )
       }
     )
 }

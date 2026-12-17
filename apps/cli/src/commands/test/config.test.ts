@@ -7,7 +7,9 @@ import { cliFixture } from './fixture.js'
 const cli = cliFixture()
 
 it('仅暴露 theme 配置，拒绝旧版爬虫旋钮和域名策略子命令', async () => {
+  expect((await cli.text('config')).trim()).toBe('theme\tauto')
   expect(await cli.json('config')).toEqual({ theme: 'auto' })
+  expect((await cli.text('config', 'set', 'theme', 'dark')).trim()).toBe('theme\tdark')
   expect(await cli.json('config', 'set', 'theme', 'dark')).toEqual({ theme: 'dark' })
   expect(await cli.json('config')).toEqual({ theme: 'dark' })
 

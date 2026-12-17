@@ -216,3 +216,72 @@ it('文档和小节 CRUD 更新 FTS、保留操作幂等，并约束删除范围
   await cli.json('delete', 'Alpha', '--yes')
   expect(await cli.json('list')).toMatchObject([{ name: 'Beta' }])
 })
+
+it('支持按路径定位文档小节与编辑、多库批量删除及人类可读中文文本输出', async () => {
+  const createdText = await cli.text(
+    'doc',
+    'create',
+    'Alpha',
+    '--title',
+    'Guide',
+    '--path',
+    '/guide/start',
+    '--content',
+    '# Intro\n\nhello'
+  )
+  expect(createdText).toContain('已创建文档')
+  expect(createdText).toContain('/guide/start')
+
+  // 通过路径（含省略/附带 .md）列出小节、更新正文和增删小节
+  const sectionsText = await cli.text('doc', 'sections', '/guide/start', '--library', 'Alpha')
+  expect(sectionsText).toContain('H1\tIntro')
+
+  const updatedText = await cli.text(
+    'doc',
+    'update',
+    '/guide/start.md',
+    '--library',
+    'Alpha',
+    '--content',
+    '# Intro\n\nupdated',
+    '--yes'
+  )
+  expect(updatedText).toContain('已更新文档')
+
+  const addedSectionText = await cli.text(
+    'doc',
+    'section',
+    '/guide/start',
+    '--library',
+    'Alpha',
+    '--action',
+    'add',
+    '--heading',
+    'More',
+    '--level',
+    '2',
+    '--content',
+    'detail'
+  )
+  expect(addedSectionText).toContain('已更新小节')
+  expect(
+    await cli.json<{ title: string }[]>('doc', 'sections', '/guide/start', '--library', 'Alpha')
+  ).toMatchObject([{ title: 'Intro' }, { title: 'More' }])
+
+  // --doc 不能同时指定多个文档库
+  await expect(
+    cli.json('delete', 'Alpha', 'Beta', '--doc', '/guide/start', '--yes')
+  ).rejects.toThrow('--doc 仅支持指定单个文档库')
+
+  // 多库删除返回数组 JSON，并清理所有指定文档库
+  const deletedBatch = await cli.json<{ libraryId: string; deleted: boolean }[]>(
+    'delete',
+    'Alpha',
+    'Beta',
+    'Alpha',
+    '--yes'
+  )
+  expect(deletedBatch).toHaveLength(2)
+  expect(deletedBatch.every((item) => item.deleted)).toBe(true)
+  expect(await cli.json('list')).toEqual([])
+})

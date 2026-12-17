@@ -10,6 +10,7 @@ import {
 } from '@loci/shared'
 import type { Command } from 'commander'
 import {
+  isJsonOutput,
   jsonOption,
   output,
   withCancellation,
@@ -21,6 +22,7 @@ import { CliError, errorMessage } from '../errors.js'
 import { library } from '../resources.js'
 import type { CliRuntime } from '../runtime.js'
 import { confirmWrite } from '../ui.js'
+import { formatInspectRows } from './crawl-inspect-format.js'
 
 interface CrawlOptions extends OutputOptions {
   wait?: boolean
@@ -70,8 +72,10 @@ async function execute(
   runtime: CliRuntime,
   requests: CrawlRequest[],
   opts: CrawlOptions,
+  command: Command,
   signal: AbortSignal
 ) {
+  const json = isJsonOutput(command)
   const changes = patch(opts)
   if (requests.length === 1) {
     assertRequestExecutable(requests[0]!)
@@ -87,7 +91,9 @@ async function execute(
       )
   if (needsConfirmation.length)
     await confirmWrite(
-      `更改「${needsConfirmation.map(({ source }) => source.name).join('、')}」的收录范围或排除规则可能清理旧正文和指定页面，是否继续？`
+      `更改「${needsConfirmation.map(({ source }) => source.name).join('、')}」的收录范围或排除规则可能清理旧正文和指定页面，是否继续？`,
+      opts.yes,
+      json
     )
   const confirmed = new Set(needsConfirmation.map(({ source }) => source.id))
   const allowed = (source: DocumentSource) => opts.yes === true || confirmed.has(source.id)
@@ -121,7 +127,7 @@ async function execute(
         error: errorMessage(row.reason)
       }
     })
-    output(opts, results, (items) =>
+    output(command, results, (items) =>
       items
         .map((r) =>
           'statusCommand' in r
@@ -195,7 +201,7 @@ async function execute(
     for (const failure of r.failures ?? [])
       process.stderr.write(`${failure.url}  ${failure.reason}\n`)
   }
-  output(opts, results, (rows) =>
+  output(command, results, (rows) =>
     rows
       .map((r) => `${r.libraryId}  ${r.status}  成功 ${r.succeeded} 页，失败 ${r.failed} 页`)
       .join('\n')
@@ -211,8 +217,10 @@ export function registerCrawlCommands(program: Command): void {
     .action(
       async (
         urls: string[],
-        opts: CrawlOptions & { pages?: boolean; to?: string; inspect?: boolean }
+        opts: CrawlOptions & { pages?: boolean; to?: string; inspect?: boolean },
+        command: Command
       ) => {
+        const json = isJsonOutput(command)
         await withCancellation(async (signal) => {
           if (opts.inspect) {
             const rows = await Promise.all(
@@ -227,7 +235,7 @@ export function registerCrawlCommands(program: Command): void {
             )
             signal.throwIfAborted()
             output(
-              opts,
+              command,
               rows.map(
                 ({
                   url,
@@ -248,7 +256,8 @@ export function registerCrawlCommands(program: Command): void {
                   pathGroups,
                   excludedPages
                 })
-              )
+              ),
+              formatInspectRows
             )
             return
           }
@@ -267,12 +276,13 @@ export function registerCrawlCommands(program: Command): void {
                 runtime,
                 [{ source: library(runtime, opts.to), pages: urls }],
                 opts,
+                command,
                 signal
               )
             const grouped = new Map<string, CrawlRequest>()
             for (const url of urls) {
               const input = { url, ...changes }
-              const source = await createCrawlSource(runtime, input, opts.yes)
+              const source = await createCrawlSource(runtime, input, opts.yes, json)
               const request: CrawlRequest = grouped.get(source.id) ?? {
                 source,
                 pages: opts.pages ? [] : undefined
@@ -284,7 +294,7 @@ export function registerCrawlCommands(program: Command): void {
               }
               grouped.set(source.id, request)
             }
-            await execute(runtime, [...grouped.values()], opts, signal)
+            await execute(runtime, [...grouped.values()], opts, command, signal)
           })
         })
       }
@@ -292,24 +302,31 @@ export function registerCrawlCommands(program: Command): void {
   crawlOptions(program.command('update [libraries...]').description('更新指定文档库及收录配置'))
     .option('--all', '更新全部可写库')
     .option('--pages <urls...>', '精确刷新指定页面')
-    .action(async (refs: string[], opts: CrawlOptions & { all?: boolean; pages?: string[] }) => {
-      if (Boolean(refs.length) === Boolean(opts.all))
-        throw new CliError('请指定一个或多个文档库，或单独使用 --all', 2)
-      await withCancellation((signal) =>
-        withRuntime(async (r) => {
-          const sources = opts.all
-            ? r.listLibraries().filter((s) => !s.readOnly)
-            : refs.map((ref) => library(r, ref))
-          const unique = new Map(sources.map((source) => [source.id, source]))
-          await execute(
-            r,
-            [...unique.values()].map((source) => ({ source, pages: opts.pages })),
-            opts,
-            signal
-          )
-        })
-      )
-    })
+    .action(
+      async (
+        refs: string[],
+        opts: CrawlOptions & { all?: boolean; pages?: string[] },
+        command: Command
+      ) => {
+        if (Boolean(refs.length) === Boolean(opts.all))
+          throw new CliError('请指定一个或多个文档库，或单独使用 --all', 2)
+        await withCancellation((signal) =>
+          withRuntime(async (r) => {
+            const sources = opts.all
+              ? r.listLibraries().filter((s) => !s.readOnly)
+              : refs.map((ref) => library(r, ref))
+            const unique = new Map(sources.map((source) => [source.id, source]))
+            await execute(
+              r,
+              [...unique.values()].map((source) => ({ source, pages: opts.pages })),
+              opts,
+              command,
+              signal
+            )
+          })
+        )
+      }
+    )
   jsonOption(
     program.command('cancel <library>').description('取消指定文档库正在执行的抓取')
   ).action(async (ref: string, opts: OutputOptions) => {
@@ -350,13 +367,14 @@ export function registerCrawlCommands(program: Command): void {
 async function createCrawlSource(
   runtime: CliRuntime,
   input: Parameters<CliRuntime['createSource']>[0],
-  yes?: boolean
+  yes?: boolean,
+  json?: boolean
 ): Promise<DocumentSource> {
   try {
     return runtime.createSource(input, yes === true)
   } catch (error) {
     if (!(error instanceof SourceContentRemovalRequired)) throw error
-    await confirmWrite(`${error.message}，是否继续？`)
+    await confirmWrite(`${error.message}，是否继续？`, yes, json)
     return runtime.createSource(input, true)
   }
 }

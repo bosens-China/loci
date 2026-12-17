@@ -33,10 +33,29 @@ export function libraryId(runtime: CliRuntime, reference?: string): string | und
   return reference === undefined ? undefined : library(runtime, reference).id
 }
 
+function normalizeDocumentPathRef(reference: string): string {
+  return '/' + reference.trim().split(/[\\/]/u).filter(Boolean).join('/')
+}
+
+/** 支持按文档 ID、唯一短 ID 或以 `/` 开头的单篇精确文档路径定位（绝不扩展匹配目录子树）。 */
 export function documentId(runtime: CliRuntime, reference: string, source?: string): string {
-  if (reference.startsWith('/')) throw new CliError('请指定单篇文档的 ID 或短 ID', 2)
+  const targetLibraryId = libraryId(runtime, source)
+  if (reference.startsWith('/')) {
+    const normalized = normalizeDocumentPathRef(reference)
+    const docs = runtime.database.listDocumentSummaries(targetLibraryId)
+    let matches = docs.filter((doc) => documentPath(doc) === normalized)
+    if (matches.length === 0 && normalized !== '/') {
+      const alternate = normalized.endsWith('.md') ? normalized.slice(0, -3) : `${normalized}.md`
+      matches = docs.filter((doc) => documentPath(doc) === alternate)
+    }
+    if (matches.length === 0) throw new CliError(`未找到文档：${reference}`, 2)
+    if (matches.length > 1) {
+      throw new CliError('文档路径不唯一，请通过 --library 指定文档库或使用文档 ID', 2)
+    }
+    return matches[0]!.id
+  }
   return runtime.readDocuments({
-    libraryId: libraryId(runtime, source),
+    libraryId: targetLibraryId,
     targets: reference,
     maxCharsPerFile: 1
   })[0]!.id

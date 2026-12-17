@@ -55,6 +55,10 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
   if (!address || typeof address === 'string') throw new Error('测试监听失败')
   const base = `http://127.0.0.1:${address.port}`
   try {
+    const inspectText = await cli.text('fetch', base, '--inspect')
+    expect(inspectText).toContain(base)
+    expect(inspectText).toContain('llms.txt 清单')
+    expect(inspectText).toContain('/guide.md')
     expect(await cli.json('fetch', base, '--inspect')).toMatchObject([
       {
         scopePath: '/',
