@@ -53,9 +53,9 @@
     "@clack/prompts": "^1.7.0",
     "@crawlee/basic": "^3.18.2",
     "@crawlee/browser-pool": "^3.18.2",
+    "@mdream/js": "^2.3.0",
     "commander": "^15.0.0",
     "mdast-util-from-markdown": "^2.0.3",
-    "mdream": "^1.5.8",
     "node-html-parser": "^9.0.1",
     "playwright-core": "1.62.0",
     "zod": "^4.4.3"

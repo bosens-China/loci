@@ -1,5 +1,5 @@
 import { parse, type HTMLElement } from 'node-html-parser'
-import { htmlToMarkdown } from 'mdream'
+import { htmlToMarkdown } from '@mdream/js'
 import { deriveUrlPathTitle } from '@loci/shared'
 import type { PageRenderHints, ParsedPage } from './types.js'
 import { normalizeUrl } from './url.js'
