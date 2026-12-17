@@ -22,13 +22,14 @@ npm install -g @boses/cli
 
 ### 2. 接入编码助手
 
-支持 `codex`、`cursor`、`vscode`、`claude-code`、`antigravity` 和 `pi`。
+支持 `codex`、`claude`、`cursor`、`antigravity` 和 `pi`。
 
-**方式一：一键全局接入（推荐）**，同步全局 `use-loci` Skill 与规则区块：
+运行 `loci setup` 即可同步全局 `use-loci` Skill 与规则：
 
 ```bash
-# 交互选择客户端，或直接指定客户端名称
+# 交互选择客户端，或一键同步全部已检测到的客户端
 loci setup
+loci setup --all
 loci setup codex
 
 # 查看接入状态或移除接入
@@ -36,20 +37,15 @@ loci setup status
 loci setup remove codex
 ```
 
-**方式二：仅安装 Skill**，不写入全局规则：
-
-```bash
-loci skills add use-loci
-loci skills add use-loci --agent cursor --global
-```
+Loci 的 AI 接入采用 [AgentWeave](https://github.com/bosens-China/AgentWeave) 插件格式打包。如果你本机已在使用 AgentWeave，也可以直接通过 `npx @agentweave/install bosens-China/loci --all` 或 `agentweave` 安装和管理。
 
 ### 3. 开始使用
 
-接入后直接向 AI 提问与当前项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会按项目依赖版本自动找库、检索原文并在缺库时收录，无需手动操作命令。
+接入后直接向 AI 提问与当前项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会按项目依赖版本自动找库、检索原文；缺库时先探测文档站点或 GitHub 仓库的目录分布并按需收录，无需手动安装浏览器或调节爬虫参数。
 
 ## 本机 Web UI
 
-运行以下命令在浏览器中打开本地界面（默认 `http://127.0.0.1:4520`），方便查看已收录的文档库、原文内容、抓取进度与各客户端的接入状态：
+运行以下命令在浏览器中打开本地阅读界面（默认 `http://127.0.0.1:4520`），聚焦文档库浏览、全文检索、Markdown 阅读与轻量整理，同时可查看抓取进度、模型状态与各客户端的接入状态：
 
 ```bash
 loci ui

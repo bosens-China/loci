@@ -36,7 +36,7 @@
 
 `CategorySummary` 含 `name`、`createdAt`、`libraryCount` 和 `isDefault`。旧 ZIP 缺失或空白的分类与版本回填为 `未分类` 和 `latest`。
 
-文档库配置要求 `name` 和 `url`。可选字段为 `kind`、`mode`、`pageLimit`、`scopePath`、`excludePathPattern`、`httpConcurrency`、`browserConcurrency`、`githubArchiveLimitMb`、`githubMarkdownLimitMb`。新库省略字段采用 `DOCUMENT_SOURCE_DEFAULTS`，`kind` 根据 URL 推断。`POST` 命中相同身份（网站按域名和收录路径、GitHub 按仓库，再加版本）时保留已有入口 URL，按显式字段更新配置，省略分类时保留原分类。同一 URL 的多个版本可独立共存。`PUT` 会重新应用默认值。改变来源、收窄范围或增加排除规则可能在同一事务中移除旧正文和搜索索引。创建库后单独调用 `sync` 或 `pages` 抓取内容。
+文档库配置要求 `name` 和 `url`。可选字段为 `kind`、`mode`、`pageLimit`、`scopePath`、`excludePathPattern`、`httpConcurrency`、`browserConcurrency`、`githubArchiveLimitMb`、`githubMarkdownLimitMb`。新库省略字段采用 `DOCUMENT_SOURCE_DEFAULTS`，`kind` 根据 URL 推断；GitHub 仓库 URL 若包含 `/tree/<ref>/<subpath>` 或 `/blob/<ref>/<subpath>` 且未显式指定 `scopePath`，会自动推导对应子目录。`POST` 命中相同身份（网站按域名和收录路径、GitHub 按仓库及收录路径，根目录保持 `github:owner/repo` 兼容，再加版本）时保留已有入口 URL，按显式字段更新配置，省略分类时保留原分类。同一 URL 的多个版本或不同收录范围可独立共存。`PUT` 会重新应用默认值。改变来源、收窄范围或增加排除规则可能在同一事务中移除旧正文和搜索索引。创建库后单独调用 `sync` 或 `pages` 抓取内容；需要动态渲染时，运行时会按需自动安装并校验无头浏览器。
 
 - `tree` 默认返回第一层。`parent` 可传目录节点的 `id` 或 `/guide/routing` 形式的逻辑路径，`depth` 为正整数。传入多个关键词时使用 `?queries=router&queries=navigation`。筛选树的目录给出该目录下全部文档的 `totalCount` 和命中的 `matchedCount`，叶节点同时给出元数据、`path` 和匹配段落。空分支返回空数组。
 - `search` 的 `queries` 接受非空字符串或非空字符串数组，其他字段为 `libraryIds?`、`pathPrefix?`、`offset?`、`limit?`、`pageToken?`、`tree?` 和 `includeContent?`。每组词在限定范围内依次尝试全部词 FTS、任一词 FTS 和元数据子串匹配，首次有结果即停止。响应包含 `hits`、`total`、`retrieval: [{ query, mode }]` 和可选 `nextOffset`、`nextPageToken`，`mode` 为 `all`、`any` 或 `fuzzy`。默认 `offset=0`、`limit=20`。续页沿用查询，并将返回的 `nextOffset` 和 `nextPageToken` 分别传入 `offset` 和 `pageToken`。排序已变动时返回 `409`，客户端可从第一页重新查询。`tree=true` 另返回 `trees: [{ libraryId, nodes }]`，其中包含全部命中文档，分页只作用于 `hits`。
@@ -65,7 +65,7 @@
 
 `ForegroundCrawlState` 包含 `libraryId`、`kind: 'sync' \| 'pages'`、`status: 'running' \| 'completed' \| 'completed_with_errors' \| 'failed' \| 'cancelled'`、`progress: CrawlProgress \| null`、`error: string \| null`。同一前台服务内，同库同抓取类型、同目标的在途请求复用任务和进度，其他在途请求返回 `409`。旧版审查库的普通更新只刷新已收录的 URL 和已登记的指定页面。终态后再次 POST 可以重试或更新。轮询返回此 HTTP 服务最近启动或跟随的任务，服务重启后为 `null`。跨进程跟随已有抓取时取消只结束本入口的等待。`pages` 完成时额外返回 `items: [{ url, status, message? }]`，逐项状态为 `inserted`、`updated`、`unchanged`、`missing` 或 `failed`。手工文档在远端抓取成功时返回 `unchanged`，远端缺失时返回 `missing`，两种情况均保留本地文档。调用方可结合 `progress.failed` 显示部分成功结果。CLI 直接等待 `runtime.crawlSource` 或 `runtime.fetchPages` 时可传进度回调及 `AbortSignal`。
 
-## Agent、浏览器、设置和备份
+## Agent、设置和备份
 
 ### 本机检索模型
 
@@ -75,33 +75,27 @@
 | `POST /api/models/install` | JSON 为 `{ "id": "minilm" }` 或 `{ "id": "bge-m3" }`。返回当前状态与 HTTP 202，可以继续轮询。重复调用复用在途操作。 |
 | `POST /api/models/cancel`  | 请求同上，取消当前下载或建索引任务，返回当前状态与 HTTP 202。                                                       |
 
-| 方法与路径                                | 请求                                                                                                               | 成功响应                                                                                                         |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `GET /api/agents`                         | 无                                                                                                                 | `200 AgentIntegrationStatus[]`                                                                                   |
-| `GET /api/agents/:client`                 | 无                                                                                                                 | `200 AgentIntegrationStatus`                                                                                     |
-| `POST /api/agents/:client/setup`          | 无                                                                                                                 | `200 AgentIntegrationActionResult`                                                                               |
-| `POST /api/agents/:client/remove`         | 无                                                                                                                 | `200 AgentIntegrationActionResult`                                                                               |
-| `GET /api/browser`                        | 无                                                                                                                 | `200 LocalBrowserStatus`，含浏览器操作进度                                                                       |
-| `POST /api/browser/install`               | 无                                                                                                                 | `202 LocalBrowserStatus`，轮询 `GET /api/browser`                                                                |
-| `DELETE /api/browser`                     | 无                                                                                                                 | `202 LocalBrowserStatus`，启动卸载                                                                               |
-| `GET /api/settings`                       | 无                                                                                                                 | `200 AppSettings`                                                                                                |
-| `PUT /api/settings`                       | 完整 `AppSettings`                                                                                                 | `200 AppSettings`                                                                                                |
-| `GET /api/hostname-policies`              | 无                                                                                                                 | `200 HostnameCrawlPolicy[]`                                                                                      |
-| `PUT /api/hostname-policies/:hostname`    | `httpConcurrency`、`browserConcurrency`、`batchIntervalMinSeconds`、`batchIntervalMaxSeconds`，每项为整数或 `null` | `200 HostnameCrawlPolicy`                                                                                        |
-| `DELETE /api/hostname-policies/:hostname` | 无                                                                                                                 | `200 { deleted: boolean }`                                                                                       |
-| `GET /api/data/export`                    | 可重复的 `category`、`library`（库 ID），按并集筛选                                                                | `200 application/zip`，含文件名，维护冲突返回 `409`                                                              |
-| `POST /api/data/import`                   | 原始 ZIP，可选 `mode=merge`（默认）或 `mode=replace`                                                               | `200 BackupImportSummary`                                                                                        |
-| `GET /api/data/counts`                    | 无                                                                                                                 | `200 { libraries, documents }`，用于显示确认前的当前数量                                                         |
-| `POST /api/data/clear`                    | `{ scope: 'documents' \| 'sources' }`                                                                              | `200 { scope, libraries, documents }`，返回实际删除数量，维护冲突返回 `409`                                      |
-| `GET /api/update`                         | 无                                                                                                                 | `200 UpdateCheckStatus`，立即返回 Runtime 缓存，并以 `checking` 标记后台检查。`checkFailed` 表示最近一次检查失败 |
-| `POST /api/update/check`                  | 无                                                                                                                 | `200 UpdateCheckStatus`，立即在线检查 npm 最新版本。同一缓存目录跨进程共享在途检查                               |
+| 方法与路径                        | 请求                                                 | 成功响应                                                                                                         |
+| --------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /api/agents`                 | 无                                                   | `200 AgentIntegrationStatus[]`                                                                                   |
+| `GET /api/agents/:client`         | 无                                                   | `200 AgentIntegrationStatus`                                                                                     |
+| `POST /api/agents/:client/setup`  | 无                                                   | `200 AgentIntegrationActionResult`                                                                               |
+| `POST /api/agents/:client/remove` | 无                                                   | `200 AgentIntegrationActionResult`                                                                               |
+| `GET /api/settings`               | 无                                                   | `200 AppSettings`                                                                                                |
+| `PUT /api/settings`               | 完整 `AppSettings`                                   | `200 AppSettings`                                                                                                |
+| `GET /api/data/export`            | 可重复的 `category`、`library`（库 ID），按并集筛选  | `200 application/zip`，含文件名，维护冲突返回 `409`                                                              |
+| `POST /api/data/import`           | 原始 ZIP，可选 `mode=merge`（默认）或 `mode=replace` | `200 BackupImportSummary`                                                                                        |
+| `GET /api/data/counts`            | 无                                                   | `200 { libraries, documents }`，用于显示确认前的当前数量                                                         |
+| `POST /api/data/clear`            | `{ scope: 'documents' \| 'sources' }`                | `200 { scope, libraries, documents }`，返回实际删除数量，维护冲突返回 `409`                                      |
+| `GET /api/update`                 | 无                                                   | `200 UpdateCheckStatus`，立即返回 Runtime 缓存，并以 `checking` 标记后台检查。`checkFailed` 表示最近一次检查失败 |
+| `POST /api/update/check`          | 无                                                   | `200 UpdateCheckStatus`，立即在线检查 npm 最新版本。同一缓存目录跨进程共享在途检查                               |
 
-Agent 状态中的 `legacy-mcp` 组件仅在发现待清理或无法读取的旧版配置时出现。外部安装占用 Skill 目标时返回 `replaceable`，`setup` 会备份并替换。备份有本地修改或外部安装的 Skill 后，操作结果中的 Skill 组件会附带 `backupPath`。`setup` 与 `remove` 均清理可确认的旧版 Loci MCP 条目。
+Agent 接入统一基于 AgentWeave 标准插件包管理。`AgentIntegrationStatus` 包含 `client`、`label`、`detected`、可选 `cliAvailable`（仅 `codex` / `claude`）、`status`（`installed`、`outdated`、`missing`、`unavailable` 或 `attention`）、`paths`、`legacyPending`、`legacyPaths`、`warnings`、`message` 及可选 `cleanupPending`。`setup` 会先清理旧版 Loci 全局规则区块与 `.loci-skill.json` 受管 Skill 目录再安装最新版插件；`remove` 会卸载插件并清理旧版残留。`AgentIntegrationActionResult` 包含 `action`（`setup` / `remove`）、`changed`、`status`、`legacyCleaned` 和 `warnings`。
 
 完整 ZIP 的 `scope` 为 `all`，包含所有分类、库及关联数据、设置和域名策略。范围 ZIP 的 `scope` 为 `filtered`，包含命中库、文档、抓取记录、显式页和相关分类。合并导入按库 ID 或 `(source_identity, version)` 匹配，在维护锁和单个写事务中先删旧库再恢复文档与 FTS，保留其他库和全局设置。`replace` 清空全部本地库，完整备份还会恢复全局设置与域名策略。并发导入相同 ZIP 和模式时，CLI 与 Web 共用持锁者的事务结果。不同操作争用维护锁时返回 `409`。摘要包含 `mode`、`importedLibraries`（总数）、`replacedLibraries`（其中覆盖数）、`importedDocuments`、`categoriesCreated`，兼容字段 `sources` 和 `documents`。
 
 `documents` 清空文档正文与索引，保留库、分类、设置和抓取记录，并重置指定页面状态及 GitHub 快照版本。旧审查库保留已批准的 URL。`sources` 清空库及其关联数据，保留分类和设置。两种操作都包含旧只读快照的正文。同一范围的在途清空共用结果，数据库提交具有原子性。Web 在发出清空请求前单独向用户确认。
 
-`client` 取 `codex`、`cursor`、`vscode`、`claude-code`、`antigravity` 或 `pi`。组件取 `skill` 或 `rules`，接入操作结束后读取结果中每个组件的 `status`。`AppSettings` 包含 `theme`、`httpConcurrency`、`browserConcurrency`、`maxRetries`、`batchIntervalSeconds`、`batchIntervalMaxSeconds`、`githubArchiveLimitMb` 和 `githubMarkdownLimitMb`。
+`client` 取 `codex`、`claude`（兼容旧别名 `claude-code`）、`cursor`、`antigravity` 或 `pi`。`AppSettings` 包含 `theme`、`httpConcurrency`、`browserConcurrency`、`maxRetries`、`batchIntervalSeconds`、`batchIntervalMaxSeconds`、`githubArchiveLimitMb` 和 `githubMarkdownLimitMb`。
 
 完整的 TypeScript 传输类型及来源探测结果 `SourceInspection` 由 `@loci/shared` 导出。`@loci/runtime` 也导出 `SourceInspection`，并提供精确抓取结果 `ExplicitPageFetchResult` 与 ZIP 导入结果 `BackupImportSummary`。
