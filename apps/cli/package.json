@@ -1,6 +1,6 @@
 {
   "name": "@boses/cli",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Local documentation CLI for fetching, searching and reading libraries with AI agents.",
   "author": "yliu",
   "license": "MIT",

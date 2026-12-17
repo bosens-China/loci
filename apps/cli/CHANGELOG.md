@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.2.1](https://github.com/bosens-China/loci/compare/cli-v3.2.0...cli-v3.2.1) (2026-12-17)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @loci/core bumped to 3.1.0
+    * @loci/runtime bumped to 3.3.0
+    * @loci/shared bumped to 3.2.0
+
 ## [3.2.0](https://github.com/bosens-China/loci/compare/cli-v3.1.0...cli-v3.2.0) (2026-12-14)
 
 
