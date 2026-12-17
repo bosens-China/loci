@@ -21,7 +21,7 @@ interface CrawlExecutorOptions<T extends CrawlTask> {
   signal?: AbortSignal
   beforeRequest?: () => Promise<void>
   onCheckpoint?: (urls: string[]) => Promise<void> | void
-  onRetry?: (error: Error) => Promise<void>
+  onRetry?: (error: Error, attempt: number) => Promise<void>
   handle: (task: T, enqueue: (task: T) => Promise<void>) => Promise<void>
   onFailure: (task: T, error: Error) => Promise<void>
 }
@@ -31,6 +31,7 @@ export async function executeCrawlTasks<T extends CrawlTask>(
   options: CrawlExecutorOptions<T>
 ): Promise<void> {
   const pending = new Map(options.tasks.map((task) => [task.url, task]))
+  const retryAttempts = new Map<string, number>()
   const config = new Configuration({
     persistStorage: false,
     storageClientOptions: { persistStorage: false, writeMetadata: false },
@@ -47,6 +48,7 @@ export async function executeCrawlTasks<T extends CrawlTask>(
   }
   const finish = async (task: T): Promise<void> => {
     pending.delete(task.url)
+    retryAttempts.delete(task.url)
     await saveCheckpoint()
   }
   const enqueue = async (task: T): Promise<void> => {
@@ -62,7 +64,11 @@ export async function executeCrawlTasks<T extends CrawlTask>(
       useSessionPool: false,
       log: new Log({ level: LogLevel.OFF }),
       autoscaledPoolOptions: { maybeRunIntervalSecs: 0.01 },
-      errorHandler: (_context, error) => options.onRetry?.(error),
+      errorHandler: ({ request }, error) => {
+        const attempt = retryAttempts.get(request.uniqueKey) ?? 0
+        retryAttempts.set(request.uniqueKey, attempt + 1)
+        return options.onRetry?.(error, attempt)
+      },
       async requestHandler({ request }) {
         const task = pending.get(request.uniqueKey)
         if (!task || controlError) return

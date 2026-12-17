@@ -16,6 +16,54 @@ describe('页面候选链接', () => {
       }
     ])
   })
+
+  it('清理文档框架面包屑、翻页条与编辑链接噪音，同时保留正文标题、代码块与站内链接', () => {
+    const html = `
+      <html lang="zh">
+        <head><title>快速开始</title></head>
+        <body>
+          <main>
+            <div class="breadcrumbs"><a href="/docs">Docs</a> / Guide</div>
+            <h1>快速开始</h1>
+            <p>这是核心安装说明。</p>
+            <pre><code>pnpm add loci</code></pre>
+            <a href="https://github.com/org/repo/edit/main/guide.md">Edit this page</a>
+            <div class="VPDocFooter"><a href="/docs/next">下一页</a></div>
+          </main>
+        </body>
+      </html>
+    `
+    const page = parsePage(html, 'https://example.com/docs/guide')
+    expect(page.markdown).toContain('# 快速开始')
+    expect(page.markdown).toContain('pnpm add loci')
+    expect(page.markdown).not.toContain('Edit this page')
+    expect(page.markdown).not.toContain('下一页')
+    expect(page.links).toContain('https://example.com/docs/next')
+  })
+
+  it('剔除内联 data: base64 图片载荷，同时保留懒加载真实图片与正常外链图片', () => {
+    const html = `
+      <html lang="zh">
+        <head><title>云服务文档</title></head>
+        <body>
+          <main>
+            <h1>云服务文档</h1>
+            <img alt="Logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" />
+            <img alt="架构图" src="data:image/gif;base64,R0lGODlhAQAB" data-src="https://cdn.example.com/arch.png" />
+            <img alt="普通图" src="https://cdn.example.com/diagram.png" />
+            <p>真实正文内容。</p>
+          </main>
+        </body>
+      </html>
+    `
+    const page = parsePage(html, 'https://example.com/docs')
+    expect(page.markdown).toContain('# 云服务文档')
+    expect(page.markdown).toContain('真实正文内容。')
+    expect(page.markdown).not.toContain('data:image/')
+    expect(page.markdown).not.toContain('base64')
+    expect(page.markdown).toContain('https://cdn.example.com/arch.png')
+    expect(page.markdown).toContain('https://cdn.example.com/diagram.png')
+  })
 })
 
 describe('静态 Pages 抓取', () => {

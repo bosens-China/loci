@@ -11,21 +11,17 @@ export interface DocumentContentLocation {
 
 export type DocumentContentRemovalRisk = 'source_changed' | 'scope_narrowed' | 'exclusion_changed'
 
-/** GitHub 库由仓库快照决定范围，网页库才按这两个可选字段裁剪。 */
+/** 网页库和 GitHub 库收窄范围或修改排除规则时都会影响既有正文集合。 */
 export function getSourcePatchContentRemovalRisk(
   source: DocumentContentLocation,
   patch: Partial<Pick<DocumentContentLocation, 'scopePath' | 'excludePathPattern'>>
 ): DocumentContentRemovalRisk | null {
-  return source.kind === 'web'
-    ? getDocumentContentRemovalRisk(source, {
-        ...source,
-        scopePath: patch.scopePath ?? source.scopePath,
-        excludePathPattern:
-          patch.excludePathPattern === undefined
-            ? source.excludePathPattern
-            : patch.excludePathPattern
-      })
-    : null
+  return getDocumentContentRemovalRisk(source, {
+    ...source,
+    scopePath: patch.scopePath ?? source.scopePath,
+    excludePathPattern:
+      patch.excludePathPattern === undefined ? source.excludePathPattern : patch.excludePathPattern
+  })
 }
 
 /** 判断本地文档来源变更是否会在保存事务内裁剪既有正文。 */

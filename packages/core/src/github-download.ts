@@ -14,6 +14,11 @@ export interface GithubRepositoryMetadata {
   revision: string
 }
 
+export interface GithubRepositoryTree {
+  markdownPaths: string[]
+  truncated: boolean
+}
+
 export interface DownloadedGithubArchive {
   path: string
   cleanup: () => Promise<void>
@@ -44,6 +49,45 @@ export async function readGithubRepositoryMetadata(
     throw new Error('无法解析 GitHub 默认分支的当前提交')
   }
   return { defaultBranch, revision: branch.commit.sha }
+}
+
+/** 读取仓库指定提交的递归文件树并筛选 Markdown/MDX 路径；接口不可用时返回 null 以便安全降级。 */
+export async function readGithubRepositoryTree(
+  repository: GithubRepository,
+  revision: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<GithubRepositoryTree | null> {
+  throwIfAborted(signal)
+  const owner = encodeURIComponent(repository.owner)
+  const repo = encodeURIComponent(repository.repo)
+  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(revision)}?recursive=1`
+  const timeout = AbortSignal.timeout(githubConnectTimeoutMs)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = await fetchImpl(url, {
+    signal: combined,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Loci'
+    }
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    return null
+  }
+  const payload: unknown = await response.json()
+  if (!isRecord(payload) || !Array.isArray(payload.tree)) return null
+  const markdownPaths: string[] = []
+  for (const item of payload.tree) {
+    if (!isRecord(item) || item.type !== 'blob' || typeof item.path !== 'string') continue
+    const path = item.path.replace(/\\/g, '/').replace(/^\/+/u, '')
+    if (!path || path.split('/').some((segment) => segment === '..')) continue
+    if (/\.mdx?$/iu.test(path)) markdownPaths.push(path)
+  }
+  return {
+    markdownPaths,
+    truncated: payload.truncated === true
+  }
 }
 
 export async function downloadGithubArchive(

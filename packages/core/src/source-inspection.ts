@@ -1,17 +1,26 @@
 import {
   DOCUMENT_SOURCE_LIMITS,
   createPathExclusionMatcher,
+  extractGithubUrlScopePath,
   parseGithubRepositoryUrl,
+  type SourceEstimateKind,
   type SourceInspection,
   type SourceInspectionDiscovery,
   type SourcePathGroup
 } from '@loci/shared'
-import { readGithubRepositoryMetadata } from './github-download.js'
+import { throwIfAborted } from './abort.js'
+import { readGithubRepositoryMetadata, readGithubRepositoryTree } from './github-download.js'
+import { fetchHttpPage } from './http-page.js'
 import { discoverLlmsEntries } from './llms.js'
 import { discoverOpenApiEntries, toOpenApiLogicalUrl } from './openapi.js'
 import { createOpenApiDocumentProjection } from './openapi-documents.js'
 import { discoverSitemapUrls } from './sitemap.js'
-import { normalizeScopePath } from './scope.js'
+import {
+  isRepoPathInScope,
+  isUrlInScope,
+  normalizeScopePath,
+  toGithubLogicalPathUrl
+} from './scope.js'
 import { getHostname, normalizeUrl } from './url.js'
 
 export type {
@@ -30,31 +39,68 @@ export interface InspectSourceOptions {
 }
 
 /**
- * 只读取轻量清单和仓库元数据，给调用方提供抓取规划依据；
- * 与 crawlSource 遵循一致的排除回退与 OpenAPI 派生篇数口径。
+ * 只读取轻量清单、仓库文件树或单页入口链接，给调用方提供抓取规划依据；
+ * 与 crawlSource 遵循一致的目录范围、排除回退与 OpenAPI 派生篇数口径。
  */
 export async function inspectSource(options: InspectSourceOptions): Promise<SourceInspection> {
   const hardPageLimit = DOCUMENT_SOURCE_LIMITS.pageLimit.max
+  const fetchImpl = options.fetch ?? fetch
+  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   const repository = parseGithubRepositoryUrl(options.url)
   if (repository) {
-    const metadata = await readGithubRepositoryMetadata(
-      repository,
-      options.fetch ?? fetch,
-      options.signal
+    const scopePath = normalizeScopePath(
+      options.scopePath ?? extractGithubUrlScopePath(options.url)
     )
+    const metadata = await readGithubRepositoryMetadata(repository, fetchImpl, options.signal)
+    let tree = null
+    try {
+      tree = await readGithubRepositoryTree(
+        repository,
+        metadata.revision,
+        fetchImpl,
+        options.signal
+      )
+    } catch {
+      throwIfAborted(options.signal)
+      tree = null
+    }
+    if (!tree || tree.truncated) {
+      return {
+        url: repository.url,
+        hostname: 'github.com',
+        kind: 'github',
+        scopePath,
+        discovery: 'github',
+        estimateKind: 'unknown',
+        estimatedPages: null,
+        discoveredPages: 0,
+        excludedPages: 0,
+        exceedsHardLimit: false,
+        hardPageLimit,
+        pathGroups: [],
+        githubDefaultBranch: metadata.defaultBranch,
+        githubRevision: metadata.revision
+      }
+    }
+    const candidates = tree.markdownPaths
+      .filter((path) => isRepoPathInScope(path, scopePath))
+      .map(toGithubLogicalPathUrl)
+    const exceedsHardLimit = candidates.length > hardPageLimit
+    const visible = candidates.slice(0, hardPageLimit + 1)
+    const excludedPages = isExcluded ? visible.filter(isExcluded).length : 0
     return {
       url: repository.url,
       hostname: 'github.com',
       kind: 'github',
-      scopePath: '/',
+      scopePath,
       discovery: 'github',
-      estimateKind: 'unknown',
-      estimatedPages: null,
-      discoveredPages: 0,
-      excludedPages: 0,
-      exceedsHardLimit: false,
+      estimateKind: exceedsHardLimit ? 'lower_bound' : 'exact',
+      estimatedPages: visible.length - excludedPages,
+      discoveredPages: visible.length,
+      excludedPages,
+      exceedsHardLimit,
       hardPageLimit,
-      pathGroups: [],
+      pathGroups: groupPaths(visible, scopePath),
       githubDefaultBranch: metadata.defaultBranch,
       githubRevision: metadata.revision
     }
@@ -63,8 +109,6 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
   const url = normalizeUrl(options.url)
   const hostname = getHostname(url)
   const scopePath = normalizeScopePath(options.scopePath ?? '/')
-  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
-  const fetchImpl = options.fetch ?? fetch
 
   const llms = await discoverLlmsEntries(url, hostname, scopePath, hardPageLimit + 1, {
     fetchImpl,
@@ -102,6 +146,26 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
     return inspectCandidates(isExcluded, url, hostname, scopePath, 'sitemap', sitemap)
   }
 
+  // 轻量清单均缺失时，退回到单次入口 HTTP 抓取，提取范围内的站内链接作为目录结构下界提示。
+  const entryPageCandidates = await discoverEntryPageLinks(
+    url,
+    hostname,
+    scopePath,
+    fetchImpl,
+    options.signal
+  )
+  if (hasUnexcludedCandidates(entryPageCandidates, isExcluded)) {
+    return inspectCandidates(
+      isExcluded,
+      url,
+      hostname,
+      scopePath,
+      'pages',
+      entryPageCandidates,
+      'lower_bound'
+    )
+  }
+
   return {
     url,
     hostname,
@@ -115,6 +179,39 @@ export async function inspectSource(options: InspectSourceOptions): Promise<Sour
     exceedsHardLimit: false,
     hardPageLimit,
     pathGroups: []
+  }
+}
+
+async function discoverEntryPageLinks(
+  url: string,
+  hostname: string,
+  scopePath: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<string[]> {
+  try {
+    const entry = await fetchHttpPage(url, {
+      fetchImpl,
+      originHostname: hostname,
+      maxRetries: 0,
+      signal
+    })
+    throwIfAborted(signal)
+    if (entry.status < 200 || entry.status >= 300 || !entry.page) return []
+    const resolvedUrl = safeNormalizeUrl(entry.url)
+    if (!resolvedUrl || !isUrlInScope(resolvedUrl, hostname, scopePath)) return []
+    const inScopeLinks = new Set<string>()
+    for (const link of entry.page.links) {
+      const normalized = safeNormalizeUrl(link)
+      if (normalized && isUrlInScope(normalized, hostname, scopePath)) {
+        inScopeLinks.add(normalized)
+      }
+    }
+    if (!inScopeLinks.size) return []
+    return [...new Set([resolvedUrl, ...inScopeLinks])]
+  } catch {
+    throwIfAborted(signal)
+    return []
   }
 }
 
@@ -132,7 +229,8 @@ function inspectCandidates(
   hostname: string,
   scopePath: string,
   discovery: Exclude<SourceInspectionDiscovery, 'github' | 'unknown'>,
-  candidates: string[]
+  candidates: string[],
+  forcedEstimateKind?: SourceEstimateKind
 ): SourceInspection {
   const hardPageLimit = DOCUMENT_SOURCE_LIMITS.pageLimit.max
   const exceedsHardLimit = candidates.length > hardPageLimit
@@ -145,13 +243,21 @@ function inspectCandidates(
     kind: 'web',
     scopePath,
     discovery,
-    estimateKind: exceedsHardLimit ? 'lower_bound' : 'exact',
+    estimateKind: forcedEstimateKind ?? (exceedsHardLimit ? 'lower_bound' : 'exact'),
     estimatedPages: visible.length - excludedPages,
     discoveredPages: visible.length,
     excludedPages,
     exceedsHardLimit,
     hardPageLimit,
     pathGroups: groupPaths(visible, groupScope)
+  }
+}
+
+function safeNormalizeUrl(input: string): string | undefined {
+  try {
+    return normalizeUrl(input)
+  } catch {
+    return undefined
   }
 }
 

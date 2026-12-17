@@ -93,10 +93,122 @@ describe('inspectSource', () => {
     expect(result).toMatchObject({
       url: 'https://github.com/openai/example',
       kind: 'github',
+      scopePath: '/docs',
       discovery: 'github',
       estimateKind: 'unknown',
       githubDefaultBranch: 'main',
       githubRevision: 'abc123'
+    })
+  })
+
+  it('GitHub 使用递归 Git Tree 返回精确目录规模、排除统计与路径分组', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/repos/openai/example')) {
+        return Response.json({ private: false, default_branch: 'main' })
+      }
+      if (url.endsWith('/branches/main')) return Response.json({ commit: { sha: 'abc123' } })
+      if (url.endsWith('/git/trees/abc123?recursive=1')) {
+        return Response.json({
+          truncated: false,
+          tree: [
+            { path: 'README.md', type: 'blob' },
+            { path: 'docs/en/start.md', type: 'blob' },
+            { path: 'docs/en/api.mdx', type: 'blob' },
+            { path: 'docs/zh/start.md', type: 'blob' },
+            { path: 'docs/en/image.png', type: 'blob' },
+            { path: 'docs-old/ignore.md', type: 'blob' }
+          ]
+        })
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const result = await inspectSource({
+      url: 'https://github.com/openai/example/tree/main/docs',
+      excludePathPattern: '^/docs/zh(?:/|$)',
+      fetch: fetchImpl
+    })
+
+    expect(result).toMatchObject({
+      url: 'https://github.com/openai/example',
+      kind: 'github',
+      scopePath: '/docs',
+      discovery: 'github',
+      estimateKind: 'exact',
+      discoveredPages: 3,
+      excludedPages: 1,
+      estimatedPages: 2,
+      pathGroups: [
+        { path: '/docs/en', pages: 2 },
+        { path: '/docs/zh', pages: 1 }
+      ]
+    })
+  })
+
+  it('GitHub Git Tree 截断时安全回退为 unknown', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/repos/openai/huge')) {
+        return Response.json({ private: false, default_branch: 'main' })
+      }
+      if (url.endsWith('/branches/main')) return Response.json({ commit: { sha: 'def456' } })
+      if (url.endsWith('/git/trees/def456?recursive=1')) {
+        return Response.json({
+          truncated: true,
+          tree: [{ path: 'docs/a.md', type: 'blob' }]
+        })
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const result = await inspectSource({
+      url: 'https://github.com/openai/huge',
+      fetch: fetchImpl
+    })
+
+    expect(result).toMatchObject({
+      discovery: 'github',
+      estimateKind: 'unknown',
+      estimatedPages: null,
+      pathGroups: []
+    })
+  })
+
+  it('网页缺少清单时抓取入口页链接并按范围返回下界目录分组', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url === 'https://example.com/docs/start') {
+        return new Response(
+          `<html><title>Docs</title><body><nav>
+            <a href="/docs/guide/install">Install</a>
+            <a href="/docs/guide/config">Config</a>
+            <a href="/docs/api/client">Client</a>
+            <a href="/blog/news">Blog</a>
+            <a href="https://other.example.com/docs/x">External</a>
+          </nav><main><h1>Start</h1></main></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } }
+        )
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const result = await inspectSource({
+      url: 'https://example.com/docs/start',
+      scopePath: '/docs',
+      fetch: fetchImpl
+    })
+
+    expect(result).toMatchObject({
+      discovery: 'pages',
+      estimateKind: 'lower_bound',
+      discoveredPages: 4,
+      estimatedPages: 4,
+      pathGroups: [
+        { path: '/docs/guide', pages: 2 },
+        { path: '/docs/api', pages: 1 },
+        { path: '/docs/start', pages: 1 }
+      ]
     })
   })
 })

@@ -16,3 +16,21 @@ export function isUrlInScope(input: string, hostname: string, scopePath = '/'): 
     return false
   }
 }
+
+/** 将仓库内相对路径转为标准化逻辑 URL，供路径排除与目录分组复用。 */
+export function toGithubLogicalPathUrl(relativePath: string): string {
+  const encoded = relativePath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return `https://loci.invalid/${encoded}`
+}
+
+/** 按路径段边界判断 GitHub 仓库内文件是否落在指定收录目录下。 */
+export function isRepoPathInScope(relativePath: string, scopePath = '/'): boolean {
+  const scope = normalizeScopePath(scopePath)
+  if (scope === '/') return true
+  const pathname = new URL(toGithubLogicalPathUrl(relativePath)).pathname
+  return pathname === scope || pathname.startsWith(`${scope}/`)
+}

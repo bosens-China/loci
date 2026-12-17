@@ -1,5 +1,6 @@
 /** 只读来源探测的传输契约，供抓取器和本机 Web 共用。 */
-export type SourceInspectionDiscovery = 'github' | 'llms' | 'openapi' | 'sitemap' | 'unknown'
+export type SourceInspectionDiscovery =
+  'github' | 'llms' | 'openapi' | 'sitemap' | 'pages' | 'unknown'
 export type SourceEstimateKind = 'exact' | 'lower_bound' | 'unknown'
 
 export interface SourcePathGroup {

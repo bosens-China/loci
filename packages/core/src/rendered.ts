@@ -4,7 +4,7 @@ import {
   discoverSitemapUrls,
   isNonRetryableError,
   isRetryableStatus,
-  retryAfterMs,
+  retryBackoffMs,
   runCrawlQueue
 } from './crawl.js'
 import type { CrawledPage, CrawlProgress, FetchOptions, HttpCrawlOptions } from './types.js'
@@ -56,11 +56,11 @@ export async function fetchCrawledPageWithRetry(
       if (page.nonRetryable || !isRetryableStatus(page.status) || attempt === maxRetries) {
         return page
       }
-      await abortableSleep(retryAfterMs(page.retryAfter ?? null), options.signal, sleep)
+      await abortableSleep(retryBackoffMs(attempt, page.retryAfter ?? null), options.signal, sleep)
     } catch (error) {
       throwIfAborted(options.signal)
       if (isNonRetryableError(error) || attempt === maxRetries) throw error
-      await abortableSleep(0, options.signal, sleep)
+      await abortableSleep(retryBackoffMs(attempt), options.signal, sleep)
     }
   }
   throw new Error('浏览器抓取任务未返回结果')

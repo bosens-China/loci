@@ -5,6 +5,8 @@ import { assertSafeTargetUrl, SsrfBlockedError } from './ssrf.js'
 import type { FetchOptions } from './types.js'
 
 const MAX_RETRY_AFTER_MS = 60_000
+const BASE_RETRY_BACKOFF_MS = 500
+const MAX_RETRY_BACKOFF_MS = 16_000
 const MAX_REDIRECT_HOPS = 10
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
@@ -45,11 +47,15 @@ export async function fetchWithRetry(url: string, options: FetchOptions = {}): P
       })
       if (!isRetryableStatus(response.status) || attempt === maxRetries) return response
       await response.body?.cancel().catch(() => undefined)
-      await abortableSleep(retryAfterMs(response.headers.get('retry-after')), options.signal, sleep)
+      await abortableSleep(
+        retryBackoffMs(attempt, response.headers.get('retry-after')),
+        options.signal,
+        sleep
+      )
     } catch (error) {
       throwIfAborted(options.signal)
       if (isNonRetryableError(error) || attempt === maxRetries) throw error
-      await abortableSleep(0, options.signal, sleep)
+      await abortableSleep(retryBackoffMs(attempt), options.signal, sleep)
     }
   }
   throw new Error('抓取任务未返回结果')
@@ -137,6 +143,21 @@ export function retryAfterMs(value: string | null): number {
   if (Number.isFinite(seconds)) return clampRetryAfter(seconds * 1000)
   const date = Date.parse(value)
   return Number.isFinite(date) ? clampRetryAfter(date - Date.now()) : 0
+}
+
+/** 计算带抖动的指数退避时长，并优先尊重更长的服务端 Retry-After。 */
+export function retryBackoffMs(
+  attempt: number,
+  retryAfterHeader?: string | null,
+  random: () => number = Math.random
+): number {
+  const normalizedAttempt = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0
+  const base = Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * 2 ** normalizedAttempt)
+  const sample = random()
+  const unitRandom = Math.min(1, Math.max(0, Number.isFinite(sample) ? sample : 0))
+  const jitter = Math.floor(unitRandom * Math.min(BASE_RETRY_BACKOFF_MS, base * 0.5))
+  const exponentialDelay = Math.min(MAX_RETRY_AFTER_MS, base + jitter)
+  return Math.max(retryAfterMs(retryAfterHeader ?? null), exponentialDelay)
 }
 
 function clampRetryAfter(milliseconds: number): number {

@@ -52,3 +52,39 @@ export function parseGithubRepositoryUrl(input: string): GithubRepository | null
 export function isGithubRepositoryUrl(input: string): boolean {
   return parseGithubRepositoryUrl(input) !== null
 }
+
+/** 从 GitHub `/tree/<ref>/<subpath>` 或 `/blob/<ref>/<subpath>` URL 推导仓库内目录范围。 */
+export function extractGithubUrlScopePath(input: string): string {
+  if (!parseGithubRepositoryUrl(input)) return '/'
+  let url: URL
+  try {
+    url = new URL(input)
+  } catch {
+    return '/'
+  }
+  const segments = url.pathname.split('/').filter(Boolean)
+  if (segments.length < 5) return '/'
+  const mode = segments[2]?.toLowerCase()
+  if (mode !== 'tree' && mode !== 'blob') return '/'
+  const subpathSegments = mode === 'blob' ? segments.slice(4, -1) : segments.slice(4)
+  if (!subpathSegments.length) return '/'
+  return normalizeGithubScopePath(`/${subpathSegments.join('/')}`)
+}
+
+/** 按收录目录生成 GitHub 文档源身份；根目录保持 `github:owner/repo` 以兼容既有库与备份。 */
+export function formatGithubSourceIdentity(
+  repository: Pick<GithubRepository, 'identity'>,
+  scopePath = '/'
+): string {
+  const normalized = normalizeGithubScopePath(scopePath)
+  return normalized === '/' ? repository.identity : `${repository.identity}:${normalized}`
+}
+
+function normalizeGithubScopePath(input: string): string {
+  const value = input.trim() || '/'
+  if (!value.startsWith('/') || value.startsWith('//') || /[?#]/u.test(value)) {
+    throw new Error('收录范围必须是站点内路径')
+  }
+  const pathname = new URL(value, 'https://loci.invalid').pathname.replace(/\/+/gu, '/')
+  return pathname === '/' ? '/' : pathname.replace(/\/+$/u, '')
+}

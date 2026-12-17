@@ -111,6 +111,34 @@ describe('crawlGithubSource', () => {
       })
     ).rejects.toThrow('用户取消同步')
   })
+
+  it('filters Markdown files by scopePath and excludePathPattern before counting pageLimit', async () => {
+    const archive = await createZip({
+      'docs-abc123/README.md': '# Root',
+      'docs-abc123/docs-old/legacy.md': '# Legacy',
+      'docs-abc123/docs/zh/intro.md': '# 中文',
+      'docs-abc123/docs/en/start.md': '# Start',
+      'docs-abc123/docs/en/api.mdx': '# API',
+      'docs-abc123/docs/en/extra.md': '# Extra'
+    })
+
+    const result = await crawlGithubSource({
+      ...baseOptions(fetchSequence(archive)),
+      scopePath: '/docs',
+      excludePathPattern: '^/docs/zh(?:/|$)',
+      pageLimit: 2
+    })
+
+    expect(result.documents.map((doc) => doc.relativePath)).toEqual([
+      'docs/en/start.md',
+      'docs/en/api.mdx'
+    ])
+    expect(result.progress).toMatchObject({
+      succeeded: 2,
+      failed: 0,
+      limitReached: true
+    })
+  })
 })
 
 function baseOptions(fetchImpl: typeof fetch): GithubSourceOptions {

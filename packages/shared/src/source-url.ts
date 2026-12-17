@@ -1,3 +1,5 @@
+import { extractGithubUrlScopePath, parseGithubRepositoryUrl } from './github-url.js'
+
 export interface SourceScopeOption {
   label: string
   value: string
@@ -37,10 +39,20 @@ export function deriveUrlPathTitle(input: string, stripMarkdownExtension = false
   return stripMarkdownExtension ? title.replace(/\.(?:md|markdown)$/iu, '') || url.hostname : title
 }
 
-/** 把 URL 路径转换为从整站到当前路径的离散收录范围。 */
+/** 把 URL 路径转换为从整站/整仓到当前路径的离散收录范围。 */
 export function getSourceScopeOptions(input: string): SourceScopeOption[] {
   const url = sourceUrl(input)
   if (!url) return []
+  if (parseGithubRepositoryUrl(input)) {
+    const scopePath = extractGithubUrlScopePath(input)
+    const options: SourceScopeOption[] = [{ label: '整个仓库', value: '/' }]
+    let path = ''
+    for (const segment of scopePath.split('/').filter(Boolean)) {
+      path += `/${segment}`
+      options.push({ label: path, value: path })
+    }
+    return options
+  }
   const options: SourceScopeOption[] = [{ label: '整个站点', value: '/' }]
   let path = ''
   for (const segment of url.pathname.split('/').filter(Boolean)) {

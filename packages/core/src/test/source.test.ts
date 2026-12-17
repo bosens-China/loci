@@ -359,4 +359,83 @@ describe('crawlSource', () => {
       })
     ).rejects.toThrow('GitHub 文档源必须使用公开仓库首页 URL')
   })
+
+  it('auto 模式在 HTTP 已返回完整正文时直接采用 HTTP，不调用 beforeBrowserCrawl 或启动浏览器', async () => {
+    const documents: CrawledDocument[] = []
+    const fetchPage = vi.fn(async () => renderedPage('# Browser docs'))
+    const beforeBrowserCrawl = vi.fn(async () => undefined)
+    const richBody =
+      '<h1>Getting Started</h1><p>' +
+      'Detailed documentation explaining installation, configuration, and usage patterns for developers. '.repeat(
+        3
+      ) +
+      '</p><pre><code>pnpm install demo</code></pre>'
+    const fetchImpl = createFetchMock(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/llms.txt') || url.endsWith('/sitemap.xml')) {
+        return new Response('', { status: 404 })
+      }
+      return new Response(
+        `<html><head><title>Docs</title></head><body><div id="__next"><main>${richBody}</main></div><script src="/app.js"></script></body></html>`,
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      )
+    })
+
+    const result = await crawlSource({
+      firstUrl: 'https://docs.example.com/guide',
+      hostname: 'docs.example.com',
+      pageLimit: 5,
+      fetchMode: 'auto',
+      fetch: fetchImpl,
+      crawler: { fetchPage },
+      beforeBrowserCrawl,
+      onDocument: (doc) => {
+        documents.push(doc)
+      }
+    })
+
+    expect(result.resolution.fetchMode).toBe('http')
+    expect(beforeBrowserCrawl).not.toHaveBeenCalled()
+    expect(fetchPage).not.toHaveBeenCalled()
+    expect(documents[0]?.markdown).toContain('# Getting Started')
+  })
+
+  it('auto 模式在 HTTP 返回空白 SPA 壳页或加载占位时按需唤醒浏览器渲染', async () => {
+    const documents: CrawledDocument[] = []
+    const fetchPage = vi.fn(async () =>
+      renderedPage('# SPA Rendered Guide\n\nFull rendered documentation body.')
+    )
+    const beforeBrowserCrawl = vi.fn(async () => undefined)
+    const fetchImpl = createFetchMock(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/llms.txt') || url.endsWith('/sitemap.xml')) {
+        return new Response('', { status: 404 })
+      }
+      return new Response(
+        '<html><head><title>App</title></head><body><div id="root">Loading...</div><noscript>Please enable JavaScript to continue.</noscript><script src="/bundle.js"></script></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      )
+    })
+
+    const result = await crawlSource({
+      firstUrl: 'https://docs.example.com/guide',
+      hostname: 'docs.example.com',
+      pageLimit: 5,
+      fetchMode: 'auto',
+      fetch: fetchImpl,
+      crawler: { fetchPage },
+      beforeBrowserCrawl,
+      onDocument: (doc) => {
+        documents.push(doc)
+      }
+    })
+
+    expect(result.resolution.fetchMode).toBe('browser')
+    expect(beforeBrowserCrawl).toHaveBeenCalledOnce()
+    expect(fetchPage).toHaveBeenCalledOnce()
+    expect(documents[0]).toMatchObject({
+      fetchMode: 'browser',
+      markdown: '# SPA Rendered Guide\n\nFull rendered documentation body.'
+    })
+  })
 })

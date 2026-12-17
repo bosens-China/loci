@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { getDocumentContentRemovalRisk } from '../content-removal-risk.js'
+import {
+  getDocumentContentRemovalRisk,
+  getSourcePatchContentRemovalRisk
+} from '../content-removal-risk.js'
 
 const documentLocation = {
   kind: 'web' as const,
@@ -44,5 +47,11 @@ describe('正文删除风险', () => {
         { kind: 'github', url: 'https://github.com/VueJS/Docs/tree/main/src', scopePath: '/' }
       )
     ).toBeNull()
+    expect(
+      getSourcePatchContentRemovalRisk(
+        { kind: 'github', url: 'https://github.com/vuejs/docs', scopePath: '/' },
+        { scopePath: '/docs' }
+      )
+    ).toBe('scope_narrowed')
   })
 })

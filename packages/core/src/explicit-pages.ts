@@ -165,6 +165,7 @@ async function selectModeAndFirstPage(options: ExplicitPagesOptions, firstUrl: s
   return probeSourcePage({
     firstUrl,
     hostname: options.hostname,
+    excludePathPattern: options.excludePathPattern,
     pageLimit: 1,
     fetchMode: options.fetchMode,
     crawler: options.crawler,

@@ -1,6 +1,8 @@
 import {
   createPathExclusionMatcher,
   DOCUMENT_SOURCE_LIMITS,
+  extractGithubUrlScopePath,
+  normalizeScopePath,
   parseGithubRepositoryUrl,
   type ResolvedSourceDiscovery,
   type SourceKind
@@ -10,7 +12,7 @@ import { throwIfAborted } from './abort.js'
 import { crawlLlmsSource, discoverLlmsEntries } from './llms.js'
 import { crawlGithubSource } from './github-source.js'
 import type { GithubBlockedState } from './github-limits.js'
-import { selectFetchMode } from './mode.js'
+import { isSubstantiveHttpPage, selectFetchMode } from './mode.js'
 import {
   crawlOpenApiSource,
   discoverOpenApiEntries,
@@ -18,6 +20,7 @@ import {
 } from './openapi.js'
 import { crawlRenderedSource, fetchCrawledPageWithRetry, type RenderedCrawler } from './rendered.js'
 import { isUrlInScope } from './scope.js'
+import { SsrfBlockedError } from './ssrf.js'
 import type { CrawledPage, CrawlProgress, HttpCrawlOptions } from './types.js'
 
 export type SourceFetchMode = 'auto' | 'http' | 'browser'
@@ -57,13 +60,17 @@ export interface SourceCrawlOptions extends Omit<HttpCrawlOptions, 'concurrency'
 /** 文档源抓取的通用编排；本地服务和远端 Server 只注入不同的浏览器实现。 */
 export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCrawlResult> {
   throwIfAborted(options.signal)
-  const scopePath = options.scopePath ?? '/'
   const githubRepository = parseGithubRepositoryUrl(options.firstUrl)
   const kind = options.kind ?? (githubRepository ? 'github' : 'web')
+  const scopePath = normalizeScopePath(
+    options.scopePath ?? (kind === 'github' ? extractGithubUrlScopePath(options.firstUrl) : '/')
+  )
   if (kind === 'github') {
     if (!githubRepository) throw new Error('GitHub 文档源必须使用公开仓库首页 URL')
     const result = await crawlGithubSource({
       repository: githubRepository,
+      scopePath,
+      excludePathPattern: options.excludePathPattern,
       pageLimit: options.pageLimit,
       archiveLimitBytes: options.githubArchiveLimitBytes,
       markdownLimitBytes: options.githubMarkdownLimitBytes,
@@ -187,34 +194,60 @@ export async function crawlSource(options: SourceCrawlOptions): Promise<SourceCr
   return { progress, resolution }
 }
 
-/** 只探测一个页面的抓取方式，不执行 Sitemap、llms.txt 或链接发现。 */
+/** 只探测一个页面的抓取方式；auto 优先走 HTTP，仅在空壳/失败时按需唤醒浏览器。 */
 export async function probeSourcePage(options: SourceCrawlOptions): Promise<{
   fetchMode: SourceResolution['fetchMode']
   firstPage: CrawledPage
 }> {
-  if (options.fetchMode === 'browser') await options.beforeBrowserCrawl?.()
-  if (options.fetchMode === 'http' || !options.crawler) {
-    if (options.fetchMode === 'browser') throw new Error('当前环境没有可用的浏览器抓取器')
-    return {
-      fetchMode: 'http',
-      firstPage: await fetchHttpEntry(options)
-    }
-  }
   if (options.fetchMode === 'browser') {
+    await options.beforeBrowserCrawl?.()
     return {
       fetchMode: 'browser',
       firstPage: await fetchBrowserEntry(options)
     }
   }
+  if (options.fetchMode === 'http' || !options.crawler) {
+    return {
+      fetchMode: 'http',
+      firstPage: await fetchHttpEntry(options)
+    }
+  }
+
+  let httpResult: PromiseSettledResult<CrawledPage>
+  try {
+    httpResult = { status: 'fulfilled', value: await fetchHttpEntry(options) }
+  } catch (error) {
+    throwIfAborted(options.signal)
+    if (error instanceof SsrfBlockedError) throw error
+    httpResult = { status: 'rejected', reason: error }
+  }
+  throwIfAborted(options.signal)
+
+  if (
+    httpResult.status === 'fulfilled' &&
+    isEntryPageUsable(httpResult.value, options) &&
+    httpResult.value.page &&
+    isSubstantiveHttpPage(httpResult.value.page)
+  ) {
+    return { fetchMode: 'http', firstPage: httpResult.value }
+  }
 
   const browserReady = await options.beforeBrowserCrawl?.()
+  throwIfAborted(options.signal)
   if (browserReady === false) {
-    return { fetchMode: 'http', firstPage: await fetchHttpEntry(options) }
+    if (httpResult.status === 'fulfilled') {
+      return { fetchMode: 'http', firstPage: httpResult.value }
+    }
+    throw httpResult.reason
   }
-  const [httpResult, browserResult] = await Promise.allSettled([
-    fetchHttpEntry(options),
-    fetchBrowserEntry(options)
-  ])
+
+  let browserResult: PromiseSettledResult<CrawledPage>
+  try {
+    browserResult = { status: 'fulfilled', value: await fetchBrowserEntry(options) }
+  } catch (error) {
+    throwIfAborted(options.signal)
+    browserResult = { status: 'rejected', reason: error }
+  }
   throwIfAborted(options.signal)
   return selectAutoResult(httpResult, browserResult, options)
 }

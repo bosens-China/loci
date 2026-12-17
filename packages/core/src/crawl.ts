@@ -1,6 +1,11 @@
 import { setTimeout as wait } from 'node:timers/promises'
-import { createPathExclusionMatcher, DOCUMENT_SOURCE_LIMITS } from '@loci/shared'
+import { createPathExclusionMatcher } from '@loci/shared'
 import { abortableSleep, throwIfAborted } from './abort.js'
+export {
+  createAdaptiveCrawlThrottle,
+  type AdaptiveCrawlThrottle,
+  type AdaptiveCrawlThrottleOptions
+} from './adaptive-throttle.js'
 export { createBatchIntervalController, type BatchIntervalOptions } from './batch-interval.js'
 export {
   DEFAULT_TEXT_BODY_LIMIT_BYTES,
@@ -9,6 +14,7 @@ export {
   isSupportedBodyContentType,
   readBoundedText
 } from './http-body.js'
+export { crawlHttpSource } from './http-crawl.js'
 export { fetchHttpPage } from './http-page.js'
 export { isImmediateStaticHostname, parsePage } from './page-parser.js'
 export {
@@ -16,7 +22,8 @@ export {
   isNonRetryableError,
   isRetryableStatus,
   NonRetryableFetchError,
-  retryAfterMs
+  retryAfterMs,
+  retryBackoffMs
 } from './retry.js'
 export { discoverSitemapUrls, parseSitemap } from './sitemap.js'
 export {
@@ -28,10 +35,9 @@ export {
   type SafeTargetCheckOptions
 } from './ssrf.js'
 export { getHostname, isAllowedNavigation, isSameHostname, normalizeUrl } from './url.js'
-import { CRAWL_EXECUTION_DEFAULTS, executeCrawlTasks } from './crawl-executor.js'
-import { fetchHttpPage } from './http-page.js'
-import { isNonRetryableError, isRetryableStatus, retryAfterMs } from './retry.js'
-import { discoverSitemapUrls } from './sitemap.js'
+import { createAdaptiveCrawlThrottle } from './adaptive-throttle.js'
+import { executeCrawlTasks } from './crawl-executor.js'
+import { isNonRetryableError, isRetryableStatus, retryBackoffMs } from './retry.js'
 import { isUrlInScope } from './scope.js'
 import type {
   CrawledDocument,
@@ -74,45 +80,6 @@ interface SlashContentCandidate {
   url: string
   markdown: string
   saved: Promise<void>
-}
-
-export async function crawlHttpSource(options: HttpCrawlOptions): Promise<CrawlProgress> {
-  const sitemapDiscoveryLimit = options.excludePathPattern
-    ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
-    : options.pageLimit
-  const discoveredSitemapUrls = await discoverSitemapUrls(
-    options.firstUrl,
-    options.hostname,
-    sitemapDiscoveryLimit,
-    {
-      fetchImpl: options.fetch,
-      lookup: options.lookup,
-      maxRetries: options.maxRetries,
-      sleep: options.sleep,
-      signal: options.signal
-    },
-    options.scopePath
-  )
-  const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
-  const sitemapUrls = isExcluded
-    ? discoveredSitemapUrls.filter((url) => !isExcluded(url))
-    : discoveredSitemapUrls
-  return runCrawlQueue({
-    ...options,
-    concurrency: options.concurrency ?? CRAWL_EXECUTION_DEFAULTS.httpConcurrency,
-    fetchMode: 'http',
-    sitemapUrls,
-    followPageLinks: sitemapUrls.length === 0,
-    fetchPage: (url) =>
-      fetchHttpPage(url, {
-        fetchImpl: options.fetch,
-        lookup: options.lookup,
-        originHostname: options.hostname,
-        maxRetries: 0,
-        sleep: options.sleep,
-        signal: options.signal
-      })
-  })
 }
 
 export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlProgress> {
@@ -162,6 +129,8 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
     limitReached
   }
   const failures: CrawlFailure[] = []
+  const retrySleep = options.sleep ?? ((ms, signal) => wait(ms, undefined, { signal }))
+  const throttle = createAdaptiveCrawlThrottle({ signal: options.signal, sleep: retrySleep })
   let seedPage = options.seedPage
   const processPage = async (
     item: QueueItem,
@@ -182,6 +151,7 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
       const useSeed = seedPage !== undefined && (seedPage.url === item.url || item.url === firstUrl)
       const result = useSeed ? seedPage! : await options.fetchPage(item.url)
       if (useSeed) seedPage = undefined
+      else throttle.recordResponse(result.status, result.retryAfter)
       const page = result.page
       if (!result.nonRetryable && isRetryableStatus(result.status)) {
         throw new PageRequestError(result.status, result.retryAfter)
@@ -328,14 +298,19 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
     concurrency: options.concurrency,
     maxRetries: options.maxRetries,
     signal: options.signal,
-    beforeRequest: options.waitIfPaused,
+    beforeRequest: async () => {
+      await options.waitIfPaused?.()
+      await throttle.beforeRequest()
+    },
     onCheckpoint: (pendingUrls) => options.onCheckpoint?.({ pendingUrls }),
     handle: processPage,
-    onRetry: (error) =>
+    onRetry: (error, attempt) =>
       abortableSleep(
-        error instanceof PageRequestError ? retryAfterMs(error.retryAfter ?? null) : 0,
+        error instanceof PageRequestError
+          ? retryBackoffMs(attempt, error.retryAfter ?? null)
+          : retryBackoffMs(attempt),
         options.signal,
-        options.sleep ?? ((ms, signal) => wait(ms, undefined, { signal }))
+        retrySleep
       ),
     onFailure: async (item, error) => {
       const failure: CrawlFailure = {

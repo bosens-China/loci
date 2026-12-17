@@ -9,6 +9,13 @@ export type {
   CrawlProgress
 } from '@loci/shared'
 
+export interface PageRenderHints {
+  hasScripts: boolean
+  hasSpaRoot: boolean
+  hasJsRequiredNoscript: boolean
+  spaRootTextLength?: number
+}
+
 export interface ParsedPage {
   title: string
   language: string
@@ -16,6 +23,7 @@ export interface ParsedPage {
   links: string[]
   linkCandidates?: PageLinkCandidate[]
   iconUrl?: string
+  renderHints?: PageRenderHints
 }
 
 export interface PageLinkCandidate {

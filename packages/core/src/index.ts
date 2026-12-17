@@ -20,6 +20,8 @@ export {
   DOCUMENT_SOURCE_DEFAULTS,
   DOCUMENT_SOURCE_LIMITS,
   createPathExclusionMatcher,
+  extractGithubUrlScopePath,
+  formatGithubSourceIdentity,
   isGithubRepositoryUrl,
   isPathExcluded,
   normalizeExcludePathPattern,
