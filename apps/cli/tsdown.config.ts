@@ -9,8 +9,9 @@ export default defineConfig({
   outExtensions: () => ({ js: '.js' }),
   copy: [
     {
-      from: '../../.agents/skills/use-loci',
-      to: 'dist/resources/skills'
+      from: '../../dist/agentweave',
+      to: 'dist/resources',
+      rename: 'plugin'
     },
     {
       from: '../web/dist',
@@ -24,16 +25,17 @@ export default defineConfig({
     alwaysBundle: [
       /^@loci\/(?:core|runtime|shared)(?:\/.*)?$/,
       /^drizzle-orm(?:\/.*)?$/,
+      '@agentweave/install',
       'mdast-util-from-markdown',
       'mdast-util-frontmatter',
       'mdast-util-to-markdown',
       'micromark-extension-frontmatter',
       'semver',
-      'smol-toml',
       'yauzl',
       'yazl'
     ],
     onlyBundle: [
+      '@agentweave/install',
       'buffer-crc32',
       'character-entities',
       'decode-named-character-reference',
@@ -54,7 +56,6 @@ export default defineConfig({
       /^micromark-(?:factory|util)-/,
       'pend',
       'semver',
-      'smol-toml',
       /^unist-util-/,
       'yauzl',
       'yazl',

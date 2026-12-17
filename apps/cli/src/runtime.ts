@@ -3,8 +3,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createLocalRuntime, type LocalRuntime } from '@loci/runtime'
 import type { EmbeddingModelId } from '@loci/shared'
-import { resolveCliSkillResourceDir } from './skill-resources.js'
-import { CLI_VERSION } from './update.js'
+import { resolveCliPluginResourceDir } from './plugin-resources.js'
 
 export type CliRuntime = LocalRuntime
 
@@ -14,8 +13,7 @@ export function createCliRuntime(detachedCrawl = false): CliRuntime {
     owner: 'CLI',
     launchEmbeddingRefresh,
     agentIntegration: {
-      packageVersion: CLI_VERSION,
-      skillResourceDir: resolveCliSkillResourceDir()
+      pluginBuildDir: resolveCliPluginResourceDir()
     }
   })
 }

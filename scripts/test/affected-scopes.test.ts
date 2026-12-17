@@ -26,13 +26,17 @@ describe('detectAffectedScopes', () => {
     expect(listQualityScopes(scopes)).toEqual(['core', 'shared', 'runtime', 'cli', 'web'])
   })
 
-  it('内置 Skill 修改触发 Runtime 和 CLI 检查与构建', () => {
-    const scopes = detectAffectedScopes([
-      '.agents/skills/use-loci/SKILL.md',
-      '.agents/skills/use-loci/agents/openai.yaml'
+  it('AgentWeave 插件源码和配置修改触发 Runtime 和 CLI 检查与构建', () => {
+    const sourceScopes = detectAffectedScopes([
+      'agentweave/plugin.json',
+      'agentweave/rules/loci.md',
+      'agentweave/skills/use-loci/SKILL.md',
+      'agentweave/skills/use-loci/agents/openai.yaml'
     ])
+    const configScopes = detectAffectedScopes(['agentweave.config.ts'])
 
-    expect(listQualityScopes(scopes)).toEqual(['runtime', 'cli'])
+    expect(listQualityScopes(sourceScopes)).toEqual(['runtime', 'cli'])
+    expect(listQualityScopes(configScopes)).toEqual(['runtime', 'cli'])
   })
 
   it('根配置和锁文件执行全量检查', () => {

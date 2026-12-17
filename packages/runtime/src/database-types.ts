@@ -24,7 +24,6 @@ import type { MutationDatabase } from './document-mutation.js'
 import type { ExplicitPageDatabase } from './explicit-page-database.js'
 import type { HostnameCrawlPolicyDatabase } from './hostname-crawl-policy-database.js'
 import type { SettingsDatabase } from './settings-database.js'
-import type { SkillInstallationDatabase } from './skill-database.js'
 
 export interface SourceCrawlCommit {
   documents: StoredDocument[]
@@ -52,7 +51,6 @@ export interface LociDatabase
     MutationDatabase,
     DocumentContentDatabase,
     EmbeddingDatabase,
-    SkillInstallationDatabase,
     ExplicitPageDatabase {
   patchAppSettings: (partial: Partial<AppSettings>) => AppSettings
   patchHostnamePolicy: (

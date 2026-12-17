@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,20 +12,16 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parse as parseJsonc } from 'jsonc-parser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentIntegrationService } from '../agent-integration.js'
 import {
   AGENT_INTEGRATION_LOCK_RETRY_INTERVAL_MS,
-  AGENT_INTEGRATION_LOCK_WAIT_TIMEOUT_MS
-} from '../agent-operation-timing.js'
-import { createDatabase } from '../database.js'
+  AGENT_INTEGRATION_LOCK_WAIT_TIMEOUT_MS,
+  AgentIntegrationService
+} from '../agent-integration.js'
 import { acquireRuntimeLock } from '../runtime-lock.js'
 
 const cleanups: string[] = []
-const skillResourceDir = fileURLToPath(
-  new URL('../../../../.agents/skills/use-loci/', import.meta.url)
-)
+const pluginBuildDir = fileURLToPath(new URL('../../../../dist/agentweave', import.meta.url))
 
 afterEach(() => {
   vi.useRealTimers()
@@ -32,186 +29,319 @@ afterEach(() => {
   cleanups.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true }))
 })
 
-function setup(): { root: string; service: AgentIntegrationService; close: () => void } {
+function createService(): {
+  root: string
+  dataDir: string
+  homeDir: string
+  service: AgentIntegrationService
+} {
   const root = mkdtempSync(join(tmpdir(), 'loci-agent-integration-'))
   cleanups.push(root)
   const dataDir = join(root, 'data')
   const homeDir = join(root, 'home')
   mkdirSync(dataDir, { recursive: true })
-  const database = createDatabase(join(dataDir, 'loci.sqlite'))
-  const service = new AgentIntegrationService({
-    database,
-    dataDir,
-    homeDir,
-    packageVersion: '1.13.0',
-    skillResourceDir
-  })
-  return { root, service, close: () => database.close() }
+  mkdirSync(homeDir, { recursive: true })
+  const service = new AgentIntegrationService({ dataDir, homeDir, pluginBuildDir })
+  return { root, dataDir, homeDir, service }
+}
+
+/** 在隔离 home/.local/bin 中写入可执行假 CLI，模拟原生插件注册与卸载。 */
+function installFakeNativeCli(homeDir: string, cli: 'codex' | 'claude'): string {
+  const binDir = join(homeDir, '.local', 'bin')
+  mkdirSync(binDir, { recursive: true })
+  const binPath = join(binDir, cli)
+  const script =
+    cli === 'codex'
+      ? `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const home = process.env.CODEX_HOME || path.join(process.env.HOME, '.codex')
+const configPath = path.join(home, 'config.toml')
+fs.mkdirSync(home, { recursive: true })
+const read = () => (fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '')
+if (args[0] === 'plugin' && args[1] === 'add') {
+  const id = args[2]
+  const [name, market] = id.split('@')
+  fs.mkdirSync(path.join(home, 'plugins', 'cache', market, name), { recursive: true })
+  const header = '[plugins."' + id + '"]'
+  const current = read()
+  if (!current.includes(header)) fs.writeFileSync(configPath, current + header + '\\nenabled = true\\n', 'utf8')
+} else if (args[0] === 'plugin' && args[1] === 'remove') {
+  const id = args[2]
+  const lines = read().split(/\\r?\\n/)
+  const out = []
+  let skipping = false
+  for (const line of lines) {
+    if (line.trim() === '[plugins."' + id + '"]') { skipping = true; continue }
+    if (skipping && line.trim().startsWith('[')) skipping = false
+    if (!skipping && line.length > 0) out.push(line)
+  }
+  fs.writeFileSync(configPath, out.length ? out.join('\\n') + '\\n' : '', 'utf8')
+}
+`
+      : `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const home = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, '.claude')
+const regPath = path.join(home, 'plugins', 'installed_plugins.json')
+fs.mkdirSync(path.dirname(regPath), { recursive: true })
+const read = () => (fs.existsSync(regPath) ? JSON.parse(fs.readFileSync(regPath, 'utf8')) : { plugins: {} })
+if (args[0] === 'plugin' && args[1] === 'install') {
+  const id = args[2]
+  const [name, market] = id.split('@')
+  fs.mkdirSync(path.join(home, 'plugins', 'cache', market, name), { recursive: true })
+  const doc = read()
+  doc.plugins = doc.plugins || {}
+  doc.plugins[id] = [{ scope: 'user' }]
+  fs.writeFileSync(regPath, JSON.stringify(doc, null, 2) + '\\n', 'utf8')
+} else if (args[0] === 'plugin' && args[1] === 'uninstall') {
+  const id = args[2]
+  const doc = read()
+  if (doc.plugins) delete doc.plugins[id]
+  fs.writeFileSync(regPath, JSON.stringify(doc, null, 2) + '\\n', 'utf8')
+}
+`
+  writeFileSync(binPath, script, 'utf8')
+  chmodSync(binPath, 0o755)
+  return binPath
 }
 
 describe('Agent 全局接入服务', () => {
-  it('更新手改的受管 Skill 和旧规则，清理 Codex MCP，重复接入无变化', async () => {
-    const { root, service, close } = setup()
-    try {
-      const rules = join(root, 'home/.codex/AGENTS.md')
-      const config = join(root, 'home/.codex/config.toml')
-      const skill = join(root, 'home/.agents/skills/use-loci/SKILL.md')
-      await service.setup('codex')
-      writeFileSync(skill, '# old version\n')
-      const oldRules = '<!-- loci:start -->\nUse loci MCP\n<!-- loci:end -->'
-      writeFileSync(rules, `${oldRules}\n\n# Personal\n\n${oldRules}\n`)
-      const unrelated = '[mcp_servers.keep]\ncommand = "keep"\n'
-      writeFileSync(
-        config,
-        `[mcp_servers.loci]\ncommand = "loci"\nargs = ["mcp", "stdio"]\n${unrelated}`
-      )
-      expect(service.inspect('codex').components).toMatchObject([
-        { component: 'skill', status: 'outdated' },
-        { component: 'rules', status: 'outdated' },
-        { component: 'legacy-mcp', status: 'outdated', path: config }
-      ])
+  it('覆盖 Cursor、Antigravity、Pi 的安装、幂等重装、过期检测与移除', async () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined)
+    const { homeDir, service } = createService()
 
-      const first = service.setup('codex')
-      expect(service.setup('codex')).toBe(first)
-      await expect(first).resolves.toMatchObject({ changed: true, status: { overall: 'ready' } })
-      const backup = (await first).status.components.find(
-        (item) => item.component === 'skill'
-      )?.backupPath
-      expect(readFileSync(join(backup!, 'SKILL.md'), 'utf8')).toBe('# old version\n')
-      expect(readFileSync(config, 'utf8')).toBe(unrelated)
-      expect(readFileSync(rules, 'utf8')).toContain('# Personal\n')
-      expect(readFileSync(rules, 'utf8')).not.toContain('Use loci MCP')
-      expect(readFileSync(rules, 'utf8').match(/<!-- loci:start -->/g)).toHaveLength(1)
-      expect(readFileSync(skill)).toEqual(readFileSync(join(skillResourceDir, 'SKILL.md')))
-      await expect(service.setup('codex')).resolves.toMatchObject({ changed: false })
-    } finally {
-      close()
-    }
-  })
-
-  it('一键备份外部 Skill 链接，同时保留原始目录和自定义 MCP', async () => {
-    const { root, service, close } = setup()
-    try {
-      const home = join(root, 'home')
-      const skills = join(home, '.cursor/skills')
-      const link = join(skills, 'use-loci')
-      const external = join(home, 'external-skill')
-      const config = join(home, '.cursor/mcp.json')
-      mkdirSync(skills, { recursive: true })
-      mkdirSync(external, { recursive: true })
-      writeFileSync(join(external, 'SKILL.md'), '# external\n')
-      symlinkSync(external, link, 'junction')
-      const custom = '{ "mcpServers": { "loci": { "command": "other" } } }\n'
-      writeFileSync(config, custom)
-      expect(service.inspect('cursor').components[0]).toMatchObject({
-        status: 'replaceable',
-        path: link
-      })
-
-      const { status } = await service.setup('cursor')
-      expect(status.overall).toBe('ready')
-      expect(status.components).toMatchObject([
-        { component: 'skill', status: 'current', path: link, backupPath: expect.any(String) },
-        { component: 'rules', status: 'current' }
-      ])
-      expect(lstatSync(link).isDirectory()).toBe(true)
-      expect(lstatSync(status.components[0].backupPath!).isSymbolicLink()).toBe(true)
-      expect(readFileSync(join(external, 'SKILL.md'), 'utf8')).toBe('# external\n')
-      expect(readFileSync(config, 'utf8')).toBe(custom)
-      await expect(service.setup('cursor')).resolves.toMatchObject({ changed: false })
-
-      const otherMcp =
-        '{\n  "mcpServers": {\n    // 保留此服务\n    "keep": { "command": "keep" },\n    "loci": { "type": "stdio", "command": "loci", "args": ["mcp", "stdio"] }\n  }\n}\n'
-      writeFileSync(config, otherMcp)
-      await expect(service.setup('cursor')).resolves.toMatchObject({ status: { overall: 'ready' } })
-      const migrated = readFileSync(config, 'utf8')
-      expect(migrated).toContain('// 保留此服务')
-      expect(parseJsonc(migrated)).toEqual({ mcpServers: { keep: { command: 'keep' } } })
-    } finally {
-      close()
-    }
-  })
-
-  it('Pi 使用自定义目录和覆盖规则，重复接入与移除保留个人规则和通用 Skill', async () => {
-    const { root, service, close } = setup()
-    try {
-      const piDir = join(root, 'home', 'pi-profile')
-      const piSkill = join(piDir, 'skills', 'use-loci')
-      const sharedSkill = join(root, 'home', '.agents', 'skills', 'use-loci')
-      const override = join(piDir, 'AGENTS.override.md')
-      const fallback = join(piDir, 'AGENTS.md')
-      vi.stubEnv('PI_CODING_AGENT_DIR', '~/pi-profile')
-      mkdirSync(piDir, { recursive: true })
-      writeFileSync(override, '# Personal override\n')
-      writeFileSync(fallback, '# Personal default\n')
-      await service.setup('codex')
-      const sharedBefore = readFileSync(join(sharedSkill, 'SKILL.md'))
-
-      const [first, duplicate] = await Promise.all([service.setup('pi'), service.setup('pi')])
-      expect(duplicate).toEqual(first)
-      expect(first).toMatchObject({
-        changed: true,
-        status: {
-          overall: 'ready',
-          components: [
-            { component: 'skill', status: 'current', path: piSkill },
-            { component: 'rules', status: 'current', path: override }
-          ]
-        }
-      })
-      expect((await service.setup('pi')).changed).toBe(false)
-      expect(readFileSync(override, 'utf8')).toContain('<!-- loci:start -->')
-      expect((await service.remove('pi')).status.overall).toBe('missing')
-      expect((await service.remove('pi')).changed).toBe(false)
-      expect(existsSync(piSkill)).toBe(false)
-      expect(readFileSync(override, 'utf8')).toBe('# Personal override\n')
-      expect(readFileSync(fallback, 'utf8')).toBe('# Personal default\n')
-      expect(readFileSync(join(sharedSkill, 'SKILL.md'))).toEqual(sharedBefore)
-
-      vi.stubEnv('PI_CODING_AGENT_DIR', '~/.agents')
-      expect((await service.remove('pi')).status.overall).toBe('attention')
-      expect(readFileSync(join(sharedSkill, 'SKILL.md'))).toEqual(sharedBefore)
-    } finally {
-      close()
-    }
-  })
-
-  it('完整接入、重复调用和安全移除 Antigravity', async () => {
-    const { service, close } = setup()
-    expect(service.inspect('antigravity').overall).toBe('missing')
-
-    const first = await service.setup('antigravity')
-    const second = await service.setup('antigravity')
-    expect(first.changed).toBe(true)
-    expect(first.status.overall).toBe('ready')
-    expect(second.changed).toBe(false)
-
-    const removed = await service.remove('antigravity')
-    expect(removed.changed).toBe(true)
-    expect(removed.status.overall).toBe('missing')
-    expect((await service.remove('antigravity')).changed).toBe(false)
-    close()
-  })
-
-  it('Cursor 自动完成 Skill 与本机 Rules', async () => {
-    const { service, close } = setup()
-    const result = await service.setup('cursor')
-
-    expect(result.status.overall).toBe('ready')
-    expect(result.status.components).toMatchObject([
-      { component: 'skill', status: 'current' },
-      {
-        component: 'rules',
-        status: 'current',
-        path: expect.stringContaining(join('.cursor', 'rules', 'loci.mdc'))
-      }
+    const initialList = await service.list()
+    expect(initialList.map((item) => item.client)).toEqual([
+      'codex',
+      'claude',
+      'cursor',
+      'antigravity',
+      'pi'
     ])
-    expect((await service.remove('cursor')).status.overall).toBe('missing')
-    close()
+
+    // Cursor
+    expect((await service.inspect('cursor')).status).toBe('missing')
+    const cursorFirst = await service.setup('cursor')
+    expect(cursorFirst).toMatchObject({
+      action: 'setup',
+      changed: true,
+      status: { client: 'cursor', status: 'installed' }
+    })
+    expect((await service.setup('cursor')).changed).toBe(false)
+    const cursorManifest = join(homeDir, '.cursor/plugins/local/loci/.cursor-plugin/plugin.json')
+    writeFileSync(cursorManifest, JSON.stringify({ name: 'loci', version: '0.0.1' }), 'utf8')
+    expect((await service.inspect('cursor')).status).toBe('outdated')
+    expect(await service.setup('cursor')).toMatchObject({
+      changed: true,
+      status: { status: 'installed' }
+    })
+    expect(await service.remove('cursor')).toMatchObject({
+      action: 'remove',
+      changed: true,
+      status: { status: 'missing' }
+    })
+    expect((await service.remove('cursor')).changed).toBe(false)
+
+    // Antigravity
+    expect((await service.inspect('antigravity')).status).toBe('missing')
+    expect(await service.setup('antigravity')).toMatchObject({
+      changed: true,
+      status: { client: 'antigravity', status: 'installed' }
+    })
+    expect((await service.setup('antigravity')).changed).toBe(false)
+    expect(await service.remove('antigravity')).toMatchObject({
+      changed: true,
+      status: { status: 'missing' }
+    })
+
+    // Pi（含全局规则区块过期检测与个人规则保留）
+    const piAgents = join(homeDir, '.pi/agent/AGENTS.md')
+    mkdirSync(join(homeDir, '.pi/agent'), { recursive: true })
+    writeFileSync(piAgents, '# My Pi Rules\n', 'utf8')
+    expect(await service.setup('pi')).toMatchObject({
+      changed: true,
+      status: { client: 'pi', status: 'installed' }
+    })
+    expect(readFileSync(piAgents, 'utf8')).toContain('<!-- agentweave:loci:start -->')
+    expect((await service.setup('pi')).changed).toBe(false)
+
+    writeFileSync(
+      piAgents,
+      '# My Pi Rules\n<!-- agentweave:loci:start -->\noutdated body\n<!-- agentweave:loci:end -->\n',
+      'utf8'
+    )
+    expect((await service.inspect('pi')).status).toBe('outdated')
+    expect(await service.setup('pi')).toMatchObject({
+      changed: true,
+      status: { status: 'installed' }
+    })
+    expect(await service.remove('pi')).toMatchObject({
+      changed: true,
+      status: { status: 'missing' }
+    })
+    expect(readFileSync(piAgents, 'utf8').trim()).toBe('# My Pi Rules')
   })
 
-  it('同操作复用任务，接入与移除竞争按调用顺序收敛', async () => {
-    const { service, close } = setup()
+  it('Codex 与 Claude 在缺少 CLI 时报告 unavailable，提供 CLI 后支持接入、别名与过期检测', async () => {
+    const { homeDir, service } = createService()
+    mkdirSync(join(homeDir, '.codex'), { recursive: true })
+    mkdirSync(join(homeDir, '.claude'), { recursive: true })
+
+    expect(await service.inspect('codex')).toMatchObject({
+      client: 'codex',
+      detected: true,
+      cliAvailable: false,
+      status: 'unavailable'
+    })
+    expect(await service.inspect('claude-code')).toMatchObject({
+      client: 'claude',
+      detected: true,
+      cliAvailable: false,
+      status: 'unavailable'
+    })
+    await expect(service.inspect('vscode')).rejects.toThrow('不支持的 Agent 客户端')
+
+    // 缺少 CLI 时 setup 必须在写盘前失败
+    const legacyCodex = join(homeDir, '.codex/AGENTS.md')
+    writeFileSync(legacyCodex, '<!-- loci:start -->\nold\n<!-- loci:end -->\n', 'utf8')
+    await expect(service.setup('codex')).rejects.toThrow('命令行程序')
+    expect(readFileSync(legacyCodex, 'utf8')).toContain('<!-- loci:start -->')
+
+    // 仅存在旧版残留且缺少 CLI 时，remove 仍可安全清理旧版规则
+    const cleanedOnlyLegacy = await service.remove('codex')
+    expect(cleanedOnlyLegacy).toMatchObject({
+      changed: true,
+      legacyCleaned: [legacyCodex],
+      status: { status: 'unavailable', legacyPending: false }
+    })
+    expect(existsSync(legacyCodex)).toBe(true)
+    expect(readFileSync(legacyCodex, 'utf8')).toBe('')
+
+    // 提供可执行假 CLI 后完整走通 codex 与 claude-code 别名
+    installFakeNativeCli(homeDir, 'codex')
+    installFakeNativeCli(homeDir, 'claude')
+    expect(await service.inspect('codex')).toMatchObject({
+      detected: true,
+      cliAvailable: true,
+      status: 'missing'
+    })
+
+    const codexSetup = await service.setup('codex')
+    expect(codexSetup).toMatchObject({
+      changed: true,
+      status: { client: 'codex', status: 'installed', cliAvailable: true }
+    })
+    expect((await service.setup('codex')).changed).toBe(false)
+
+    // 修改受管规则区块后检测为 outdated
+    writeFileSync(
+      legacyCodex,
+      '<!-- agentweave:loci:start -->\nstale\n<!-- agentweave:loci:end -->\n'
+    )
+    expect((await service.inspect('codex')).status).toBe('outdated')
+    expect(await service.setup('codex')).toMatchObject({
+      changed: true,
+      status: { status: 'installed' }
+    })
+    expect(await service.remove('codex')).toMatchObject({
+      changed: true,
+      status: { status: 'missing' }
+    })
+
+    const claudeSetup = await service.setup('claude-code')
+    expect(claudeSetup).toMatchObject({
+      changed: true,
+      status: { client: 'claude', status: 'installed', cliAvailable: true }
+    })
+    expect(await service.remove('claude-code')).toMatchObject({
+      changed: true,
+      status: { client: 'claude', status: 'missing' }
+    })
+  })
+
+  it('清理旧版规则区块和 .loci-skill.json 目录，保留用户规则、CRLF，并拒绝破坏异常标记与非受管目录', async () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined)
+    const { homeDir, service } = createService()
+
+    // 1. Cursor 旧版 loci.mdc（仅剩旧 frontmatter 时删除）+ 受管 Skill 目录
+    const cursorRule = join(homeDir, '.cursor/rules/loci.mdc')
+    const cursorSkill = join(homeDir, '.cursor/skills/use-loci')
+    mkdirSync(join(homeDir, '.cursor/rules'), { recursive: true })
+    mkdirSync(cursorSkill, { recursive: true })
+    writeFileSync(
+      cursorRule,
+      '---\ndescription: 优先使用 Loci 查询技术文档\nglobs:\nalwaysApply: true\n---\n\n<!-- loci:start -->\nold\n<!-- loci:end -->\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(cursorSkill, '.loci-skill.json'),
+      JSON.stringify({ schemaVersion: 1, provider: 'loci', name: 'use-loci' }),
+      'utf8'
+    )
+    expect(await service.inspect('cursor')).toMatchObject({
+      status: 'attention',
+      legacyPending: true,
+      legacyPaths: [cursorRule, cursorSkill]
+    })
+    const cursorResult = await service.setup('cursor')
+    expect(cursorResult).toMatchObject({
+      changed: true,
+      legacyCleaned: [cursorRule, cursorSkill],
+      status: { status: 'installed', legacyPending: false }
+    })
+    expect(existsSync(cursorRule)).toBe(false)
+    expect(existsSync(cursorSkill)).toBe(false)
+
+    // 2. 共享文件保留周围规则和 CRLF，且不删除文件；符号链接和无标记目录绝不误删
+    const geminiRules = join(homeDir, '.gemini/GEMINI.md')
+    const realExternal = join(homeDir, 'external-skill')
+    const linkedSkill = join(homeDir, '.gemini/config/skills/use-loci')
+    mkdirSync(join(homeDir, '.gemini/config/skills'), { recursive: true })
+    mkdirSync(realExternal, { recursive: true })
+    writeFileSync(
+      join(realExternal, '.loci-skill.json'),
+      JSON.stringify({ schemaVersion: 1, provider: 'loci', name: 'use-loci' }),
+      'utf8'
+    )
+    symlinkSync(realExternal, linkedSkill, 'junction')
+    writeFileSync(
+      geminiRules,
+      '# Before\r\n\r\n<!-- loci:start -->\r\nOld Rule\r\n<!-- loci:end -->\r\n\r\n# After\r\n',
+      'utf8'
+    )
+    const antigravitySetup = await service.setup('antigravity')
+    expect(antigravitySetup.legacyCleaned).toEqual([geminiRules])
+    expect(readFileSync(geminiRules, 'utf8')).toBe('# Before\r\n\r\n# After\r\n')
+    expect(lstatSync(linkedSkill).isSymbolicLink()).toBe(true)
+    expect(existsSync(join(realExternal, '.loci-skill.json'))).toBe(true)
+
+    // 无标记普通目录绝不误删
+    const unmarkedSkill = join(homeDir, '.cursor/skills/use-loci')
+    mkdirSync(unmarkedSkill, { recursive: true })
+    writeFileSync(join(unmarkedSkill, 'SKILL.md'), '# custom\n', 'utf8')
+    expect((await service.inspect('cursor')).legacyPending).toBe(false)
+    await service.remove('cursor')
+    expect(existsSync(join(unmarkedSkill, 'SKILL.md'))).toBe(true)
+
+    // 3. 异常标记只告警不改文件
+    const piRules = join(homeDir, '.pi/agent/AGENTS.md')
+    mkdirSync(join(homeDir, '.pi/agent'), { recursive: true })
+    const broken = '# Keep\n<!-- loci:start -->\nunclosed\n'
+    writeFileSync(piRules, broken, 'utf8')
+    const inspectedBroken = await service.inspect('pi')
+    expect(inspectedBroken.status).toBe('attention')
+    expect(inspectedBroken.warnings).toHaveLength(1)
+    const removedBroken = await service.remove('pi')
+    expect(removedBroken.warnings.length).toBeGreaterThan(0)
+    expect(readFileSync(piRules, 'utf8')).toBe(broken)
+  })
+
+  it('同客户端单飞复用、接入与移除串行收敛，并遵守跨进程文件锁等待与超时', async () => {
+    const { dataDir, service } = createService()
+
     const first = service.setup('antigravity')
     const duplicate = service.setup('antigravity')
     expect(first).toBe(duplicate)
@@ -220,93 +350,34 @@ describe('Agent 全局接入服务', () => {
     const setupAgain = service.setup('antigravity')
     const remove = service.remove('antigravity')
     await Promise.all([setupAgain, remove])
-    expect(service.inspect('antigravity').overall).toBe('missing')
-    close()
-  })
+    expect((await service.inspect('antigravity')).status).toBe('missing')
 
-  it('跨入口操作超过旧等待上限后仍复查状态并继续接入', async () => {
+    // 跨进程锁释放后继续完成
     vi.useFakeTimers()
-    const { root, service, close } = setup()
-    const lock = acquireRuntimeLock(
-      join(root, 'data'),
-      'agent-integration-antigravity',
-      '另一个 Loci 入口'
-    )
+    const lock = acquireRuntimeLock(dataDir, 'agent-integration-antigravity', '另一个 Loci 入口')
     const pending = service.setup('antigravity')
     await vi.advanceTimersByTimeAsync(5_100)
     lock.release()
     await vi.advanceTimersByTimeAsync(AGENT_INTEGRATION_LOCK_RETRY_INTERVAL_MS)
     vi.useRealTimers()
+    await expect(pending).resolves.toMatchObject({ status: { status: 'installed' } })
 
-    await expect(pending).resolves.toMatchObject({ status: { overall: 'ready' } })
-    close()
-  })
-
-  it('跨入口等待真正超时后可在锁释放时重试', async () => {
+    // 真正超时抛出 RuntimeLockedError，锁释放后可重试
     vi.useFakeTimers()
-    const { root, service, close } = setup()
-    const lock = acquireRuntimeLock(
-      join(root, 'data'),
-      'agent-integration-antigravity',
-      '另一个 Loci 入口'
-    )
-    const pending = service.setup('antigravity')
-    const rejected = expect(pending).rejects.toMatchObject({
+    const held = acquireRuntimeLock(dataDir, 'agent-integration-antigravity', '另一个 Loci 入口')
+    const timedOut = service.remove('antigravity')
+    const rejected = expect(timedOut).rejects.toMatchObject({
       name: 'RuntimeLockedError',
       message: expect.stringContaining('请稍后重试')
     })
     await vi.advanceTimersByTimeAsync(
       AGENT_INTEGRATION_LOCK_WAIT_TIMEOUT_MS + AGENT_INTEGRATION_LOCK_RETRY_INTERVAL_MS
     )
-
     await rejected
-    lock.release()
+    held.release()
     vi.useRealTimers()
-
-    await expect(service.setup('antigravity')).resolves.toMatchObject({
-      status: { overall: 'ready' }
+    await expect(service.remove('antigravity')).resolves.toMatchObject({
+      status: { status: 'missing' }
     })
-    close()
-  })
-
-  it('多行 Codex 旧版 MCP 配置提示手动移除而非误报格式损坏', async () => {
-    const { root, service, close } = setup()
-    try {
-      const codexDir = join(root, 'home', '.codex')
-      const config = join(codexDir, 'config.toml')
-      mkdirSync(codexDir, { recursive: true })
-      const multilineToml = [
-        '[mcp_servers.loci]',
-        'command = "loci"',
-        'args = [',
-        '  "mcp",',
-        '  "stdio"',
-        ']',
-        '',
-        '[mcp_servers.keep]',
-        'command = "keep"',
-        ''
-      ].join('\n')
-      writeFileSync(config, multilineToml, 'utf8')
-
-      const inspected = service.inspect('codex')
-      expect(inspected.components).toContainEqual({
-        component: 'legacy-mcp',
-        status: 'conflict',
-        path: config,
-        message: '请在客户端中移除旧版 loci MCP 条目'
-      })
-
-      const result = await service.setup('codex')
-      expect(result.status.components).toContainEqual({
-        component: 'legacy-mcp',
-        status: 'conflict',
-        path: config,
-        message: '请在客户端中移除旧版 loci MCP 条目'
-      })
-      expect(readFileSync(config, 'utf8')).toBe(multilineToml)
-    } finally {
-      close()
-    }
   })
 })

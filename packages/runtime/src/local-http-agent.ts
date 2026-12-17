@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isAgentClient } from '@loci/shared'
+import { normalizeAgentClient } from '@loci/shared'
 import type { LocalRuntime } from './local-runtime.js'
 import { json, mutationJson } from './local-http-response.js'
 
@@ -17,18 +17,19 @@ export async function handleAgentIntegrations(
     return true
   }
   if (request.method === 'GET' && url.pathname === '/api/agents') {
-    json(response, 200, service.list())
+    json(response, 200, await service.list())
     return true
   }
   const match = /^\/api\/agents\/([^/]+)(?:\/(setup|remove))?$/u.exec(url.pathname)
   if (!match) return false
-  const client = decodeURIComponent(match[1]!)
-  if (!isAgentClient(client)) {
-    json(response, 404, { error: `不支持的 Agent 客户端：${client}` })
+  const rawClient = decodeURIComponent(match[1]!)
+  const client = normalizeAgentClient(rawClient)
+  if (!client) {
+    json(response, 404, { error: `不支持的 Agent 客户端：${rawClient}` })
     return true
   }
   if (request.method === 'GET' && !match[2]) {
-    json(response, 200, service.inspect(client))
+    json(response, 200, await service.inspect(client))
     return true
   }
   if (request.method === 'POST' && match[2] === 'setup') {

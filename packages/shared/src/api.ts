@@ -1,4 +1,4 @@
-import type { AgentGlobalRulesClient, AgentClient } from './agent-clients.js'
+import type { AgentClient } from './agent-clients.js'
 
 export type FetchMode = 'auto' | 'http' | 'browser'
 
@@ -15,38 +15,29 @@ export interface AppSettings {
   githubMarkdownLimitMb: number
 }
 
-export interface AgentGlobalRulesResult {
-  client: AgentGlobalRulesClient
-  path: string
-  changed: boolean
-  message: string
-}
-
-export type AgentIntegrationComponent = 'skill' | 'rules' | 'legacy-mcp'
-export type AgentIntegrationComponentStatus =
-  'missing' | 'current' | 'outdated' | 'replaceable' | 'conflict' | 'manual'
-export type AgentIntegrationOverallStatus = 'ready' | 'partial' | 'missing' | 'attention'
-
-export interface AgentIntegrationComponentState {
-  component: AgentIntegrationComponent
-  status: AgentIntegrationComponentStatus
-  path: string
-  message: string | null
-  manualContent?: string
-  backupPath?: string
-}
+export type AgentIntegrationState =
+  'installed' | 'outdated' | 'missing' | 'unavailable' | 'attention'
 
 export interface AgentIntegrationStatus {
   client: AgentClient
   label: string
-  overall: AgentIntegrationOverallStatus
-  components: AgentIntegrationComponentState[]
+  detected: boolean
+  cliAvailable?: boolean
+  status: AgentIntegrationState
+  paths: string[]
+  legacyPending: boolean
+  legacyPaths: string[]
+  warnings: string[]
+  message: string | null
+  cleanupPending?: boolean
 }
 
 export interface AgentIntegrationActionResult {
   action: 'setup' | 'remove'
   changed: boolean
   status: AgentIntegrationStatus
+  legacyCleaned: string[]
+  warnings: string[]
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {

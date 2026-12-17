@@ -22,10 +22,6 @@ import {
   ADDITIVE_SCHEMA_EXTENSIONS
 } from './database-schema.js'
 import {
-  createSkillInstallationDatabase,
-  migrateSkillInstallationsForPi
-} from './skill-database.js'
-import {
   listDocumentSources,
   readDocumentSource,
   readLibrarySummary,
@@ -66,7 +62,6 @@ export function createDatabase(filename: string): LociDatabase {
           `数据库版本 ${version} 高于当前支持的 ${LOCI_SCHEMA_VERSION}，请升级 Loci 后重试`
         )
       if (version < LOCI_SCHEMA_VERSION) {
-        if (version < 23) migrateSkillInstallationsForPi(database)
         if (version < 22) {
           database.exec(LOCI_DATABASE_SCHEMA)
           initializeCrawlHistoryDatabase(database)
@@ -117,7 +112,6 @@ export function createDatabase(filename: string): LociDatabase {
     ...clear,
     clearDocuments: () => clear.clearData('documents').documents,
     clearSources: () => clear.clearData('sources').libraries,
-    ...createSkillInstallationDatabase(drizzle),
     ...createExplicitPageDatabase(database, drizzle),
     ...createCategoryDatabase(database, drizzle),
     ...sources,

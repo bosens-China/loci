@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.scopes.outputs.code }}
+      runtime: ${{ steps.scopes.outputs.runtime }}
       cli: ${{ steps.scopes.outputs.cli }}
       web: ${{ steps.scopes.outputs.web }}
       quality_scopes: ${{ steps.scopes.outputs.quality_scopes }}
@@ -58,6 +59,9 @@ jobs:
           cache: pnpm
       - name: Install affected workspaces
         run: node --experimental-strip-types scripts/run-affected-quality.mts install "$AFFECTED_SCOPES"
+      - name: Build AgentWeave plugin
+        if: ${{ needs.changes.outputs.runtime == 'true' || needs.changes.outputs.cli == 'true' }}
+        run: pnpm plugin:build
       - name: Check affected workspaces
         run: node --experimental-strip-types scripts/run-affected-quality.mts check "$AFFECTED_SCOPES"
 

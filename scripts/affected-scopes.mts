@@ -71,8 +71,8 @@ function isRootConfig(path: string): boolean {
 function applyPath(scopes: AffectedScopes, rawPath: string): void {
   const path = rawPath.replace(/^\.\//, '')
 
-  // 内置 Skill 会随 CLI npm 包发布，并被 runtime 测试直接读取，不能按普通 Markdown 跳过。
-  if (path.startsWith('.agents/skills/use-loci/')) {
+  // AgentWeave 插件源码与配置会构建并随 CLI npm 包发布，且被 runtime / cli 测试读取，不能按普通 Markdown 跳过。
+  if (path.startsWith('agentweave/') || path === 'agentweave.config.ts') {
     mark(scopes, 'runtime', 'cli')
     return
   }

@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { CLI_VERSION } from '../apps/cli/src/update.js'
 import { createLocalRuntime, startLocalHttpServer } from '../packages/runtime/src/index.js'
 import { parseDevDataMode, resolveDevRuntimePaths } from './dev-web-paths.mts'
 
@@ -19,8 +18,7 @@ const runtime = createLocalRuntime({
   dataDir,
   cacheDir,
   agentIntegration: {
-    packageVersion: CLI_VERSION,
-    skillResourceDir: join(root, '.agents/skills/use-loci'),
+    pluginBuildDir: join(root, 'dist/agentweave'),
     homeDir: dataMode === 'isolated' ? join(rootDir, 'home') : undefined
   }
 })

@@ -92,5 +92,5 @@ export interface LocalRuntimeOptions {
   browser?: LocalBrowserCrawler
   embeddingBackend?: EmbeddingBackend
   launchEmbeddingRefresh?: (id: EmbeddingModelId) => void
-  agentIntegration?: Omit<AgentIntegrationOptions, 'database' | 'dataDir'>
+  agentIntegration?: Omit<AgentIntegrationOptions, 'dataDir' | 'owner'>
 }

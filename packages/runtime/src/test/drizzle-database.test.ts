@@ -2,8 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { LOCI_DATABASE_SCHEMA } from '../database-schema.js'
 import { createDrizzleDatabase } from '../drizzle-database.js'
+import { createHostnameCrawlPolicyDatabase } from '../hostname-crawl-policy-database.js'
 import { createSettingsDatabase, initializeSettings } from '../settings-database.js'
-import { createSkillInstallationDatabase } from '../skill-database.js'
 
 describe('Drizzle 数据库访问层', () => {
   it('与原生 SQL 复用同一个 node:sqlite 连接并互相观察写入', () => {
@@ -13,7 +13,7 @@ describe('Drizzle 数据库访问层', () => {
       const drizzleDatabase = createDrizzleDatabase(sqlite)
       initializeSettings(drizzleDatabase)
       const settings = createSettingsDatabase(drizzleDatabase)
-      const skills = createSkillInstallationDatabase(drizzleDatabase)
+      const policies = createHostnameCrawlPolicyDatabase(drizzleDatabase)
 
       settings.saveSettings({ ...settings.getSettings(), theme: 'dark' })
       const nativeSettings = sqlite
@@ -21,22 +21,17 @@ describe('Drizzle 数据库访问层', () => {
         .get() as unknown as { theme: string }
       expect(nativeSettings.theme).toBe('dark')
 
-      skills.saveSkillInstallationRecord({
-        id: 'installation-1',
-        skillName: 'use-loci',
-        requestedAgent: 'codex',
-        resolvedTarget: '/tmp/use-loci',
-        scope: 'global',
-        projectRoot: null,
-        packageVersion: '1.0.0',
-        contentDigest: 'digest-1',
-        createdAt: '2026-08-26T00:00:00.000Z',
-        updatedAt: '2026-08-26T00:00:00.000Z'
+      policies.saveHostnameCrawlPolicy({
+        hostname: 'docs.example.com',
+        httpConcurrency: 4,
+        browserConcurrency: 2,
+        batchIntervalMinSeconds: null,
+        batchIntervalMaxSeconds: null
       })
       sqlite
-        .prepare('UPDATE skill_installations SET package_version = ? WHERE resolved_target = ?')
-        .run('1.1.0', '/tmp/use-loci')
-      expect(skills.getSkillInstallationRecord('/tmp/use-loci')?.packageVersion).toBe('1.1.0')
+        .prepare('UPDATE hostname_crawl_policies SET http_concurrency = ? WHERE hostname = ?')
+        .run(6, 'docs.example.com')
+      expect(policies.getHostnameCrawlPolicy('docs.example.com')?.httpConcurrency).toBe(6)
     } finally {
       sqlite.close()
     }

@@ -35,25 +35,6 @@ BEGIN
   DELETE FROM document_embeddings WHERE document_id = OLD.id;
 END;`
 
-export const SKILL_INSTALLATIONS_SCHEMA = `CREATE TABLE IF NOT EXISTS skill_installations (
-  id TEXT PRIMARY KEY,
-  skill_name TEXT NOT NULL,
-  requested_agent TEXT NOT NULL CHECK (
-    requested_agent IN ('universal', 'codex', 'cursor', 'claude-code', 'vscode', 'antigravity', 'pi')
-  ),
-  resolved_target TEXT NOT NULL UNIQUE,
-  scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
-  project_root TEXT,
-  package_version TEXT NOT NULL,
-  content_digest TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  CHECK (
-    (scope = 'global' AND project_root IS NULL) OR
-    (scope = 'project' AND project_root IS NOT NULL)
-  )
-) STRICT;`
-
 // 基础表结构集中维护，具体子模块的增量表由各自初始化函数负责。
 export const LOCI_DATABASE_SCHEMA = `
   PRAGMA foreign_keys = ON;
@@ -151,6 +132,4 @@ export const LOCI_DATABASE_SCHEMA = `
     summary TEXT NOT NULL,
     created_at INTEGER NOT NULL
   ) STRICT;
-
-  ${SKILL_INSTALLATIONS_SCHEMA}
 `

@@ -2,10 +2,8 @@ import type {
   BackupImportSummary,
   ClearDataSummary,
   AppSettings,
-  ConcreteSkillAgent,
   CrawlFailure,
-  ResolvedSourceDiscovery,
-  SkillScope
+  ResolvedSourceDiscovery
 } from '@loci/shared'
 import { DEFAULT_LIBRARY_CATEGORY, DEFAULT_LIBRARY_VERSION } from '@loci/shared'
 import type { EmbeddingChunkLocation } from './embedding-chunks.js'
@@ -180,17 +178,4 @@ export const clearDataReceipts = sqliteTable('clear_data_receipts', {
   operationId: text('operation_id').primaryKey(),
   summary: text('summary', { mode: 'json' }).$type<ClearDataSummary>().notNull(),
   createdAt: integer('created_at').notNull()
-})
-
-export const skillInstallations = sqliteTable('skill_installations', {
-  id: text('id').primaryKey(),
-  skillName: text('skill_name').notNull(),
-  requestedAgent: text('requested_agent').$type<ConcreteSkillAgent>().notNull(),
-  resolvedTarget: text('resolved_target').notNull().unique(),
-  scope: text('scope').$type<SkillScope>().notNull(),
-  projectRoot: text('project_root'),
-  packageVersion: text('package_version').notNull(),
-  contentDigest: text('content_digest').notNull(),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull()
 })

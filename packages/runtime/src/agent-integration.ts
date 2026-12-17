@@ -1,36 +1,35 @@
 import { homedir } from 'node:os'
+import { resolve } from 'node:path'
+import {
+  detectInstalledTarget,
+  findExecutable,
+  inspectInstalledPluginTargets,
+  installFromBuildManifest,
+  loadBuildArtifacts,
+  uninstallPlugin,
+  type LoadedBuildArtifacts
+} from '@agentweave/install'
 import {
   getAgentClientDefinition,
-  isAgentClient,
-  isAgentGlobalRulesClient,
   listAgentClients,
-  LOCI_AGENT_INSTRUCTIONS,
+  normalizeAgentClient,
   type AgentClient,
   type AgentIntegrationActionResult,
-  type AgentIntegrationComponent,
-  type AgentIntegrationComponentState,
+  type AgentIntegrationState,
   type AgentIntegrationStatus
 } from '@loci/shared'
-import {
-  AGENT_INTEGRATION_LOCK_RETRY_INTERVAL_MS,
-  AGENT_INTEGRATION_LOCK_WAIT_TIMEOUT_MS
-} from './agent-operation-timing.js'
-import {
-  inspectAgentGlobalRules,
-  installAgentGlobalRules,
-  removeAgentGlobalRules
-} from './agent-global-rules.js'
-import type { LociDatabase } from './database.js'
-import { cleanupLegacyMcp, inspectLegacyMcp } from './legacy-agent-mcp.js'
+import { cleanupLegacyAgentArtifacts, inspectLegacyAgentArtifacts } from './agent-legacy-cleanup.js'
+import { isInstalledPluginOutdated } from './agent-plugin-check.js'
 import { RuntimeLockedError, acquireRuntimeLock, type RuntimeLock } from './runtime-lock.js'
-import { SkillManager } from './skill-manager.js'
-import { DEFAULT_SKILL, resolveSkillPath } from './skill-files.js'
+
+const PLUGIN_NAME = 'loci'
+
+export const AGENT_INTEGRATION_LOCK_WAIT_TIMEOUT_MS = 20_000
+export const AGENT_INTEGRATION_LOCK_RETRY_INTERVAL_MS = 50
 
 export interface AgentIntegrationOptions {
-  database: LociDatabase
   dataDir: string
-  packageVersion: string
-  skillResourceDir: string
+  pluginBuildDir: string
   homeDir?: string
   owner?: string
 }
@@ -40,36 +39,25 @@ interface ActiveOperation {
   promise: Promise<AgentIntegrationActionResult>
 }
 
-/** CLI 与本机 Web 共用的 Agent 全局接入编排。 */
+/** CLI 与本机 Web 共用的 AgentWeave 全局插件接入编排。 */
 export class AgentIntegrationService {
   private readonly active = new Map<AgentClient, ActiveOperation>()
-  private readonly skillManager: SkillManager
 
-  constructor(private readonly options: AgentIntegrationOptions) {
-    this.skillManager = new SkillManager({
-      database: options.database,
-      dataDir: options.dataDir,
-      packageVersion: options.packageVersion,
-      skillResourceDir: options.skillResourceDir,
-      homeDir: options.homeDir
-    })
-  }
+  constructor(private readonly options: AgentIntegrationOptions) {}
 
-  list(): AgentIntegrationStatus[] {
-    return listAgentClients().map((client) => this.inspect(client.id))
-  }
-
-  inspect(client: unknown): AgentIntegrationStatus {
-    const selected = requireAgentClient(client)
-    const components = [this.inspectSkill(selected), this.inspectRules(selected)]
-    const legacyMcp = this.inspectLegacyMcp(selected)
-    if (legacyMcp) components.push(legacyMcp)
-    return {
-      client: selected,
-      label: getAgentClientDefinition(selected).label,
-      overall: overallStatus(components),
-      components
+  async list(): Promise<AgentIntegrationStatus[]> {
+    const artifacts = await loadBuildArtifacts(this.options.pluginBuildDir)
+    const results: AgentIntegrationStatus[] = []
+    for (const client of listAgentClients()) {
+      results.push(await this.inspectClient(client.id, artifacts))
     }
+    return results
+  }
+
+  async inspect(client: unknown): Promise<AgentIntegrationStatus> {
+    const selected = requireAgentClient(client)
+    const artifacts = await loadBuildArtifacts(this.options.pluginBuildDir)
+    return this.inspectClient(selected, artifacts)
   }
 
   setup(client: unknown): Promise<AgentIntegrationActionResult> {
@@ -84,12 +72,8 @@ export class AgentIntegrationService {
     )
   }
 
-  setupRules(client: unknown): Promise<AgentIntegrationComponentState> {
-    const selected = requireAgentClient(client)
-    return this.withClientLock(selected, async () => {
-      await this.applyRulesSetup(selected)
-      return this.inspectRules(selected)
-    })
+  private resolveHome(): string {
+    return resolve(this.options.homeDir ?? homedir())
   }
 
   private enqueue(
@@ -103,181 +87,11 @@ export class AgentIntegrationService {
     const promise = previous.then(() => this.withClientLock(client, () => operation(client)))
     const active = { action, promise }
     this.active.set(client, active)
-    void promise.then(
-      () => {
-        if (this.active.get(client) === active) this.active.delete(client)
-      },
-      () => {
-        if (this.active.get(client) === active) this.active.delete(client)
-      }
-    )
+    const clear = () => {
+      if (this.active.get(client) === active) this.active.delete(client)
+    }
+    void promise.then(clear, clear)
     return promise
-  }
-
-  private async performSetup(client: AgentClient): Promise<AgentIntegrationActionResult> {
-    let changed = false
-    let skillBackupPath: string | undefined
-    const messages = new Map<AgentIntegrationComponent, string>()
-    changed = await this.tryApply('skill', messages, async () => {
-      const [result] = await this.skillManager.add({ agent: client }, { backupLocalChanges: true })
-      skillBackupPath = result?.backupPath
-      return result !== undefined && result.action !== 'unchanged'
-    })
-    changed =
-      (await this.tryApply('rules', messages, () => this.applyRulesSetup(client))) || changed
-    changed =
-      (await this.tryApply('legacy-mcp', messages, () => this.applyLegacyMcpCleanup(client))) ||
-      changed
-    const status = this.withMessages(this.inspect(client), messages)
-    const skill = status.components.find((component) => component.component === 'skill')
-    if (skill && skillBackupPath) skill.backupPath = skillBackupPath
-    return { action: 'setup', changed, status }
-  }
-
-  private async performRemove(client: AgentClient): Promise<AgentIntegrationActionResult> {
-    let changed = false
-    const messages = new Map<AgentIntegrationComponent, string>()
-    changed =
-      (await this.tryApply('rules', messages, () => this.applyRulesRemove(client))) || changed
-    changed =
-      (await this.tryApply('skill', messages, () => this.applySkillRemove(client))) || changed
-    changed =
-      (await this.tryApply('legacy-mcp', messages, () => this.applyLegacyMcpCleanup(client))) ||
-      changed
-    return { action: 'remove', changed, status: this.withMessages(this.inspect(client), messages) }
-  }
-
-  private async applySkillRemove(client: AgentClient): Promise<boolean> {
-    const state = this.inspectSkill(client)
-    if (state.status === 'missing' || state.status === 'replaceable') return false
-    if (state.status === 'conflict') throw new Error(state.message ?? 'Skill 目录冲突')
-    const [result] = await this.skillManager.remove({ agent: client })
-    return result?.action === 'removed'
-  }
-
-  private applyRulesSetup(client: AgentClient): boolean {
-    const state = this.inspectRules(client)
-    if (state.status === 'manual' || state.status === 'current') return false
-    if (state.status === 'conflict') throw new Error(state.message ?? '全局规则冲突')
-    if (!isAgentGlobalRulesClient(client)) return false
-    return installAgentGlobalRules(client, this.rulesOptions('Agent 全局接入 Rules')).changed
-  }
-
-  private applyRulesRemove(client: AgentClient): boolean {
-    const state = this.inspectRules(client)
-    if (state.status === 'manual' || state.status === 'missing') return false
-    if (state.status === 'conflict') throw new Error(state.message ?? '全局规则冲突')
-    if (!isAgentGlobalRulesClient(client)) return false
-    return removeAgentGlobalRules(client, this.rulesOptions('Agent 全局移除 Rules')).changed
-  }
-
-  private inspectSkill(client: AgentClient): AgentIntegrationComponentState {
-    try {
-      const [state] = this.skillManager.preview({ agent: client })
-      if (!state) throw new Error('无法解析 Skill 目标')
-      const status =
-        state.status === 'absent'
-          ? 'missing'
-          : state.status === 'modified'
-            ? 'outdated'
-            : state.status === 'conflict'
-              ? 'replaceable'
-              : state.status
-      return {
-        component: 'skill',
-        status,
-        path: state.targetPath,
-        message:
-          status === 'replaceable'
-            ? '这个位置已有其他来源的 Skill 或链接。一键接入会先备份，再安装最新版。'
-            : status === 'outdated'
-              ? '点击接入即可安装当前版本的 Skill。'
-              : null
-      }
-    } catch (error) {
-      return {
-        component: 'skill',
-        status: 'conflict',
-        path: resolveSkillPath(client, DEFAULT_SKILL, null, this.options.homeDir ?? homedir()),
-        message: error instanceof Error ? error.message : 'Skill 状态无法识别'
-      }
-    }
-  }
-
-  private inspectRules(client: AgentClient): AgentIntegrationComponentState {
-    const definition = getAgentClientDefinition(client)
-    if (!isAgentGlobalRulesClient(client)) {
-      return {
-        component: 'rules',
-        status: 'manual',
-        path: definition.globalRulesPath,
-        message: '请在客户端的用户级 Rules 中手动维护 Loci 规则',
-        manualContent: LOCI_AGENT_INSTRUCTIONS
-      }
-    }
-    const state = inspectAgentGlobalRules(client, { homeDir: this.options.homeDir })
-    return { component: 'rules', ...state }
-  }
-
-  private inspectLegacyMcp(client: AgentClient): AgentIntegrationComponentState | null {
-    const state = inspectLegacyMcp(client, this.options.homeDir ?? homedir())
-    if (!state) return null
-    return {
-      component: 'legacy-mcp',
-      status: state.next === undefined ? 'conflict' : 'outdated',
-      path: state.path,
-      message: state.message ?? '同步接入时会移除此条旧版 Loci MCP 配置。'
-    }
-  }
-
-  private async applyLegacyMcpCleanup(client: AgentClient): Promise<boolean> {
-    if (!this.inspectLegacyMcp(client)) return false
-    const lock = await acquireAgentLock(
-      this.options.dataDir,
-      `agent-mcp-config-${client}`,
-      '旧版 Loci MCP 清理'
-    )
-    try {
-      return cleanupLegacyMcp(client, this.options.homeDir ?? homedir())
-    } finally {
-      lock.release()
-    }
-  }
-
-  private async tryApply(
-    component: AgentIntegrationComponent,
-    messages: Map<AgentIntegrationComponent, string>,
-    operation: () => boolean | Promise<boolean>
-  ): Promise<boolean> {
-    try {
-      return await operation()
-    } catch (error) {
-      messages.set(component, error instanceof Error ? error.message : '操作失败')
-      return false
-    }
-  }
-
-  private withMessages(
-    status: AgentIntegrationStatus,
-    messages: Map<AgentIntegrationComponent, string>
-  ): AgentIntegrationStatus {
-    const components = status.components.map((component) => {
-      const error = messages.get(component.component)
-      return {
-        ...component,
-        status: error ? ('conflict' as const) : component.status,
-        message: error ?? component.message
-      }
-    })
-    return { ...status, overall: overallStatus(components), components }
-  }
-
-  private rulesOptions(owner: string): {
-    dataDir: string
-    owner: string
-    homeDir?: string
-  } {
-    return { dataDir: this.options.dataDir, owner, homeDir: this.options.homeDir }
   }
 
   private async withClientLock<T>(client: AgentClient, operation: () => Promise<T>): Promise<T> {
@@ -292,25 +106,186 @@ export class AgentIntegrationService {
       lock.release()
     }
   }
+
+  private async inspectClient(
+    client: AgentClient,
+    artifacts: LoadedBuildArtifacts
+  ): Promise<AgentIntegrationStatus> {
+    const home = this.resolveHome()
+    const label = getAgentClientDefinition(client).label
+    const targetSummary = artifacts.manifest.targets.find((item) => item.targetId === client)
+    const detected = await detectInstalledTarget(client, targetSummary?.install, home)
+    const cliAvailable = isNativeCliClient(client)
+      ? (await findExecutable([client], home)) !== null
+      : undefined
+    const [installed] = await inspectInstalledPluginTargets({
+      pluginName: PLUGIN_NAME,
+      targets: [client],
+      home
+    })
+    const found = installed?.found ?? false
+    const paths = installed?.paths ?? []
+    const legacy = inspectLegacyAgentArtifacts(client, home)
+    const legacyPaths = legacy.paths
+    const legacyPending = legacyPaths.length > 0
+    const outdated = found
+      ? await isInstalledPluginOutdated(client, PLUGIN_NAME, home, artifacts, installed!)
+      : false
+    const warnings = dedupe([...(installed?.warnings ?? []), ...legacy.warnings])
+    const { status, message } = deriveStatus({
+      client,
+      label,
+      detected,
+      cliAvailable,
+      found,
+      outdated,
+      legacyPending,
+      legacyWarnings: legacy.warnings
+    })
+    return {
+      client,
+      label,
+      detected,
+      ...(cliAvailable !== undefined ? { cliAvailable } : {}),
+      status,
+      paths,
+      legacyPending,
+      legacyPaths,
+      warnings,
+      message
+    }
+  }
+
+  private async performSetup(client: AgentClient): Promise<AgentIntegrationActionResult> {
+    const home = this.resolveHome()
+    const artifacts = await loadBuildArtifacts(this.options.pluginBuildDir)
+    if (isNativeCliClient(client) && !(await findExecutable([client], home))) {
+      throw new Error(
+        `未找到 ${getAgentClientDefinition(client).label} 命令行程序（${client}），请先安装后再接入`
+      )
+    }
+    const before = await this.inspectClient(client, artifacts)
+    const legacy = cleanupLegacyAgentArtifacts(client, home)
+    const installed = await installFromBuildManifest({
+      buildDir: artifacts.buildDir,
+      manifest: artifacts.manifest,
+      targets: [client],
+      plugins: [PLUGIN_NAME],
+      home,
+      collectFailures: true
+    })
+    if (installed.failures?.length) throw new Error(installed.failures[0]!.message)
+    const status = await this.inspectClient(client, artifacts)
+    if (installed.cleanupPending) status.cleanupPending = true
+    const installWarnings = installed.results.flatMap((item) => item.warnings)
+    const changed =
+      legacy.cleaned.length > 0 ||
+      before.status !== 'installed' ||
+      installed.results.some((item) => item.method === 'package' && item.filesWritten > 0)
+    return {
+      action: 'setup',
+      changed,
+      status,
+      legacyCleaned: legacy.cleaned,
+      warnings: dedupe([...legacy.warnings, ...installWarnings, ...status.warnings])
+    }
+  }
+
+  private async performRemove(client: AgentClient): Promise<AgentIntegrationActionResult> {
+    const home = this.resolveHome()
+    const [installed] = await inspectInstalledPluginTargets({
+      pluginName: PLUGIN_NAME,
+      targets: [client],
+      home
+    })
+    const warnings: string[] = []
+    let uninstalled = false
+    if (installed?.found) {
+      const removed = await uninstallPlugin({ pluginName: PLUGIN_NAME, targets: [client], home })
+      warnings.push(...removed.results.flatMap((item) => item.warnings))
+      uninstalled = removed.results.some(
+        (item) => item.found && (item.removedItems.length > 0 || item.paths.length > 0)
+      )
+    }
+    const legacy = cleanupLegacyAgentArtifacts(client, home)
+    warnings.push(...legacy.warnings)
+    const artifacts = await loadBuildArtifacts(this.options.pluginBuildDir)
+    const status = await this.inspectClient(client, artifacts)
+    return {
+      action: 'remove',
+      changed: uninstalled || legacy.cleaned.length > 0,
+      status,
+      legacyCleaned: legacy.cleaned,
+      warnings: dedupe([...warnings, ...status.warnings])
+    }
+  }
 }
 
 function requireAgentClient(client: unknown): AgentClient {
-  if (!isAgentClient(client)) throw new Error(`不支持的 Agent 客户端：${String(client)}`)
-  return client
+  const normalized = normalizeAgentClient(client)
+  if (!normalized) throw new Error(`不支持的 Agent 客户端：${String(client)}`)
+  return normalized
 }
 
-function overallStatus(
-  components: readonly AgentIntegrationComponentState[]
-): AgentIntegrationStatus['overall'] {
-  const automatic = components.filter((item) => item.status !== 'manual')
-  if (automatic.some((item) => ['conflict', 'outdated', 'replaceable'].includes(item.status))) {
-    return 'attention'
+function isNativeCliClient(client: AgentClient): client is 'codex' | 'claude' {
+  return client === 'codex' || client === 'claude'
+}
+
+function deriveStatus(input: {
+  client: AgentClient
+  label: string
+  detected: boolean
+  cliAvailable?: boolean
+  found: boolean
+  outdated: boolean
+  legacyPending: boolean
+  legacyWarnings: string[]
+}): { status: AgentIntegrationState; message: string | null } {
+  const { client, label, detected, cliAvailable, found, outdated, legacyPending, legacyWarnings } =
+    input
+  if (legacyWarnings.length > 0) return { status: 'attention', message: legacyWarnings[0]! }
+  if (cliAvailable === false) {
+    if (!found && !legacyPending) {
+      return {
+        status: 'unavailable',
+        message: detected
+          ? `已检测到 ${label}，但未找到 ${client} 命令行程序，暂无法自动接入。`
+          : `未找到 ${client} 命令行程序，安装 ${label} CLI 后即可接入。`
+      }
+    }
+    return {
+      status: 'attention',
+      message: found
+        ? `已检测到插件，但未找到 ${client} 命令行程序，无法自动更新或卸载。`
+        : `检测到旧版 Loci 配置，但未找到 ${client} 命令行程序，可先移除旧配置或安装 CLI 后接入。`
+    }
   }
-  if (automatic.every((item) => item.status === 'current')) {
-    return components.some((item) => item.status === 'manual') ? 'partial' : 'ready'
+  if (found) {
+    if (legacyPending) {
+      return {
+        status: 'attention',
+        message: '检测到旧版 Loci 规则或 Skill，重新接入将自动清理并同步最新版。'
+      }
+    }
+    if (outdated) {
+      return {
+        status: 'outdated',
+        message: '本地插件版本或规则配置已过期，可重新接入更新到当前版本。'
+      }
+    }
+    return { status: 'installed', message: null }
   }
-  if (automatic.every((item) => item.status === 'missing')) return 'missing'
-  return 'partial'
+  if (legacyPending) {
+    return {
+      status: 'attention',
+      message: '检测到旧版 Loci 规则或 Skill，接入时将自动清理旧配置并安装新版插件。'
+    }
+  }
+  return { status: 'missing', message: null }
+}
+
+function dedupe(items: readonly string[]): string[] {
+  return [...new Set(items.filter(Boolean))]
 }
 
 async function acquireAgentLock(dataDir: string, key: string, owner: string): Promise<RuntimeLock> {

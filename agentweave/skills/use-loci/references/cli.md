@@ -32,21 +32,24 @@ loci read <doc> --library <lib> --section <sectionId> --offset <n> --max-chars 4
 ## 抓取、更新与配置
 
 ```bash
-loci fetch https://example.org/docs --scope /docs --inspect --json
-loci fetch https://example.org/docs --scope /docs --category 前端 --version v1 --json
+loci fetch https://example.org/docs --inspect --json
+loci fetch https://github.com/owner/repo --inspect --json
+loci fetch https://example.org/docs --scope /docs --exclude "^/docs/blog/" --category 前端 --version v1 --json
+loci fetch https://github.com/owner/repo --scope /docs --category 前端 --version v1 --json
 loci fetch https://example.org/docs/guide.html --pages --to <lib> --json
 loci update <lib> --json
 loci update <lib> --pages https://example.org/docs/guide.html --json
 loci status <lib> --json
 loci status --json
 loci cancel <lib> --json
-loci edit <lib> --name "新名称" --category 前端 --version v2 --json
+loci edit <lib> --name "新名称" --category 前端 --version v2 --scope /docs --json
 ```
 
-- `fetch` 与 `update` 默认异步返回，需前台等待并查看进度时加 `--wait`；可指定 `--scope`、`--exclude`、`--page-limit`、`--mode <auto|http|browser>`、`--http-concurrency`、`--browser-concurrency`。
-- `fetch` 自动识别公开 GitHub 仓库、`llms.txt`、OpenAPI / Swagger、Sitemap 与普通站点。
+- 抓取陌生站点、多目录或多语言文档站、大型 GitHub 仓库前，先执行 `loci fetch <url> --inspect --json` 查看 `estimatedPages`、`estimateKind`、`scopePath` 和 `pathGroups`，再显式指定 `--scope`、`--exclude`、`--category` 与 `--version`。
+- `--scope` 同时支持网页路径前缀与 GitHub 仓库子目录；`fetch` 与 `update` 默认异步返回，需前台等待并查看进度时加 `--wait`。
+- `fetch` 自动识别公开 GitHub 仓库、`llms.txt`、OpenAPI / Swagger、Sitemap 与普通站点；优先 HTTP 抓取，遇到动态渲染页面自动按需准备无头浏览器，并自动处理限流退避与重试。
 - 轮询 `status` 至终态（`completed`、`completed_with_errors`、`failed`、`cancelled`），从 `error` 与 `failures` 查看失败详情。
-- `edit` 仅改元信息与抓取配置，不触发抓取；收窄范围或修改排除规则可能立即裁剪已有正文，非交互调用在获得授权后传 `--yes`。
+- `edit` 仅修改名称、分类、版本、来源 URL 与收录范围（`--scope`、`--exclude`），不触发抓取；收窄范围或修改排除规则可能立即裁剪已有正文，非交互调用在获得授权后传 `--yes`。
 
 ## 编辑与删除（按用户要求执行）
 
@@ -63,7 +66,17 @@ loci delete <lib> --yes --json
 
 - 小节结构变更后须重新运行 `loci doc sections` 获取最新小节 ID；安全重试沿用同一个 `--operation-id`。
 
-## 备份、模型、浏览器与设置
+## Agent 接入
+
+```bash
+loci setup <client> --json
+loci setup status [client] --json
+loci setup remove <client> --yes --json
+```
+
+- 支持的客户端：`codex`、`claude`、`cursor`、`antigravity`、`pi`。
+
+## 备份、模型与设置
 
 ```bash
 loci data export ./backup.zip --category 前端 --json
@@ -72,11 +85,8 @@ loci data clear-documents --yes --json
 loci data clear-sources --yes --json
 loci model list --json
 loci model install minilm
-loci browser status --json
-loci browser install --json
 loci config list --json
 loci config set theme dark
-loci config domain set docs.example.org --http-concurrency 2
 ```
 
 - `data import` 默认合并导入；仅在用户明确要求全量替换时加 `--replace-all --yes`。

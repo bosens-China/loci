@@ -10,9 +10,7 @@ import { acquireCrawlRuntimeLock } from '../runtime-lock.js'
 import { createLocalRuntime } from '../local-runtime.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
-const skillResourceDir = fileURLToPath(
-  new URL('../../../../.agents/skills/use-loci/', import.meta.url)
-)
+const pluginBuildDir = fileURLToPath(new URL('../../../../dist/agentweave', import.meta.url))
 
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.()
@@ -201,8 +199,7 @@ describe('本机 HTTP 服务', () => {
       cacheDir: join(root, 'cache'),
       agentIntegration: {
         homeDir: join(root, 'home'),
-        packageVersion: '1.13.0',
-        skillResourceDir
+        pluginBuildDir
       }
     })
     const server = await startLocalHttpServer(runtime, {})
@@ -226,7 +223,15 @@ describe('本机 HTTP 服务', () => {
       method: 'POST',
       headers: { origin: server.endpoint }
     })
-    expect(await setupResponse.json()).toMatchObject({ status: { client: 'pi', overall: 'ready' } })
+    expect(await setupResponse.json()).toMatchObject({
+      action: 'setup',
+      changed: true,
+      status: { client: 'pi', status: 'installed' }
+    })
+
+    const aliasInspect = await fetch(`${server.endpoint}/api/agents/claude-code`)
+    expect(aliasInspect.status).toBe(200)
+    expect(await aliasInspect.json()).toMatchObject({ client: 'claude' })
   })
 
   it('拦截跨站 Sec-Fetch-Site 请求、非法静态路径，支持超 1MB 文档编辑与跨平台路径脱敏', async () => {

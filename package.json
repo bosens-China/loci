@@ -29,6 +29,7 @@
     "test": "vitest run scripts/test && pnpm --filter @loci/core test && pnpm --filter @loci/shared test && pnpm --filter @loci/runtime test && pnpm --filter @boses/cli test && pnpm --filter @loci/web test",
     "test:watch": "pnpm --parallel --filter @loci/core --filter @loci/shared --filter @loci/runtime --filter @boses/cli --filter @loci/web test:watch",
     "typecheck": "tsc --noEmit -p tsconfig.scripts.json && pnpm -r typecheck",
+    "plugin:build": "pnpm --filter @boses/cli plugin:build",
     "cli:build": "pnpm --filter @boses/cli build",
     "cli:test": "pnpm --filter @boses/cli test",
     "web:build": "pnpm --filter @loci/web build",

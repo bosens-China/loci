@@ -58,3 +58,33 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter @boses/cli...
       - run: npm publish
         working-directory: apps/cli
+
+  publish-plugin:
+    needs: release
+    if: ${{ needs.release.outputs.cli_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.cli_tag }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.15.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @boses/cli...
+      - name: Build and pack AgentWeave plugin
+        run: |
+          pnpm plugin:build
+          pnpm --filter @boses/cli exec agentweave-core pack ../../dist/agentweave --out ../../agentweave-dist.tar.gz
+      - name: Upload AgentWeave release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI_TAG: ${{ needs.release.outputs.cli_tag }}
+        run: gh release upload "$CLI_TAG" ./agentweave-dist.tar.gz --clobber
