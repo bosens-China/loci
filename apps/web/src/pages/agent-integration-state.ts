@@ -89,17 +89,17 @@ export function canRemoveAgentIntegration(status: AgentIntegrationStatus): boole
   )
 }
 
-/** 结合按钮意图与实际操作结果，推导统一的用户提示类型。 */
+/** 结合按钮意图与最终接入状态推导用户提示类型；非阻塞上游 warnings 不覆盖已成功状态。 */
 export function resolveAgentIntegrationFeedback(
   result: AgentIntegrationActionResult,
   intent: AgentIntegrationActionIntent
 ): AgentIntegrationFeedback {
   if (result.action === 'remove') {
-    if (result.status.status === 'attention' || result.warnings.length > 0) return 'attention'
+    if (result.status.status === 'attention') return 'attention'
     return result.changed ? 'removed' : 'remove-unchanged'
   }
   if (result.status.status === 'unavailable') return 'unavailable'
-  if (result.status.status === 'attention' || result.warnings.length > 0) return 'attention'
+  if (result.status.status === 'attention') return 'attention'
   if (!result.changed) return 'unchanged'
   return intent === 'update' ? 'update-completed' : 'setup-completed'
 }

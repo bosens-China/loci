@@ -43,12 +43,40 @@ describe('Agent 接入操作状态', () => {
         'setup'
       )
     ).toBe('attention')
+    // 上游附带非阻塞 warnings 但最终状态为 installed 时，仍按成功/无变化反馈
     expect(
-      resolveAgentIntegrationFeedback(createResult({ warnings: ['旧规则格式异常'] }), 'setup')
-    ).toBe('attention')
+      resolveAgentIntegrationFeedback(
+        createResult({
+          changed: true,
+          status: createStatus({ status: 'installed' }),
+          warnings: ['upstream informational warning']
+        }),
+        'setup'
+      )
+    ).toBe('setup-completed')
+    expect(
+      resolveAgentIntegrationFeedback(
+        createResult({
+          changed: true,
+          status: createStatus({ status: 'installed' }),
+          warnings: ['upstream informational warning']
+        }),
+        'update'
+      )
+    ).toBe('update-completed')
+    expect(
+      resolveAgentIntegrationFeedback(
+        createResult({
+          changed: false,
+          status: createStatus({ status: 'installed' }),
+          warnings: ['upstream informational warning']
+        }),
+        'update'
+      )
+    ).toBe('unchanged')
   })
 
-  it('区分移除成功、无可移除项与带警告的移除结果', () => {
+  it('区分移除成功、无可移除项与需处理的移除结果', () => {
     expect(
       resolveAgentIntegrationFeedback(
         createResult({
@@ -69,12 +97,36 @@ describe('Agent 接入操作状态', () => {
         'remove'
       )
     ).toBe('remove-unchanged')
+    // 移除后状态已为 missing 时，附带非阻塞 warnings 仍返回移除结果
     expect(
       resolveAgentIntegrationFeedback(
         createResult({
           action: 'remove',
           changed: true,
           status: createStatus({ status: 'missing' }),
+          warnings: ['upstream informational warning']
+        }),
+        'remove'
+      )
+    ).toBe('removed')
+    expect(
+      resolveAgentIntegrationFeedback(
+        createResult({
+          action: 'remove',
+          changed: false,
+          status: createStatus({ status: 'missing' }),
+          warnings: ['upstream informational warning']
+        }),
+        'remove'
+      )
+    ).toBe('remove-unchanged')
+    // 仅当最终状态仍为 attention 时才返回需处理提示
+    expect(
+      resolveAgentIntegrationFeedback(
+        createResult({
+          action: 'remove',
+          changed: true,
+          status: createStatus({ status: 'attention' }),
           warnings: ['未清理标记不匹配的旧规则']
         }),
         'remove'
