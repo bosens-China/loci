@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   DOCUMENT_SOURCE_DEFAULTS,
+  extractGithubUrlScopePath,
+  formatGithubSourceIdentity,
   getHostname,
   isPathExcluded,
   isUrlInScope,
@@ -144,6 +146,8 @@ function updateSourceInTransaction(
   if (!current) throw new Error('文档源不存在')
   const resetGithubState =
     current.firstUrl !== resolved.url ||
+    current.scopePath !== resolved.scopePath ||
+    current.excludePathPattern !== resolved.excludePathPattern ||
     current.pageLimit !== input.pageLimit ||
     current.githubArchiveLimitMb !== (input.githubArchiveLimitMb ?? null) ||
     current.githubMarkdownLimitMb !== (input.githubMarkdownLimitMb ?? null)
@@ -202,20 +206,23 @@ function updateSourceInTransaction(
     if (clearDocuments) {
       deleteSourceDocuments(database, id)
       drizzle.delete(explicitPageTargets).where(eq(explicitPageTargets.sourceId, id)).run()
-    } else if (
-      resolved.kind === 'web' &&
-      (current.scopePath !== resolved.scopePath ||
-        current.excludePathPattern !== resolved.excludePathPattern)
-    ) {
-      deleteDocumentsOutsideScope(
-        database,
-        id,
-        resolved.hostname,
-        resolved.scopePath,
-        resolved.excludePathPattern
-      )
-    } else if (resolved.kind === 'github') {
-      drizzle.delete(explicitPageTargets).where(eq(explicitPageTargets.sourceId, id)).run()
+    } else {
+      if (
+        current.scopePath !== resolved.scopePath ||
+        current.excludePathPattern !== resolved.excludePathPattern
+      ) {
+        deleteDocumentsOutsideScope(
+          database,
+          id,
+          resolved.hostname,
+          resolved.scopePath,
+          resolved.excludePathPattern,
+          resolved.kind
+        )
+      }
+      if (resolved.kind === 'github') {
+        drizzle.delete(explicitPageTargets).where(eq(explicitPageTargets.sourceId, id)).run()
+      }
     }
   } catch (error) {
     throwLocalHostnameConflict(error)
@@ -260,12 +267,13 @@ function resolveSourceInput(input: CreateSourceInput | UpdateSourceInput): Resol
   const mode = kind === 'github' ? DOCUMENT_SOURCE_DEFAULTS.mode : input.mode
   const scopePath =
     kind === 'github'
-      ? DOCUMENT_SOURCE_DEFAULTS.scopePath
+      ? normalizeScopePath(input.scopePath ?? extractGithubUrlScopePath(input.url))
       : normalizeScopePath(input.scopePath ?? DOCUMENT_SOURCE_DEFAULTS.scopePath)
-  const excludePathPattern =
-    kind === 'github' ? null : normalizeExcludePathPattern(input.excludePathPattern)
-  if (!isUrlInScope(url, hostname, scopePath)) throw new Error('起始页面不在收录范围内')
-  if (isPathExcluded(url, excludePathPattern)) throw new Error('起始页面不能被排除路径正则命中')
+  const excludePathPattern = normalizeExcludePathPattern(input.excludePathPattern)
+  if (kind === 'web') {
+    if (!isUrlInScope(url, hostname, scopePath)) throw new Error('起始页面不在收录范围内')
+    if (isPathExcluded(url, excludePathPattern)) throw new Error('起始页面不能被排除路径正则命中')
+  }
   return {
     kind,
     url,
@@ -274,7 +282,9 @@ function resolveSourceInput(input: CreateSourceInput | UpdateSourceInput): Resol
     scopePath,
     excludePathPattern,
     identity:
-      kind === 'github' ? repository!.identity : createWebSourceIdentity(hostname, scopePath)
+      kind === 'github'
+        ? formatGithubSourceIdentity(repository!, scopePath)
+        : createWebSourceIdentity(hostname, scopePath)
   }
 }
 

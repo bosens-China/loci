@@ -8,9 +8,11 @@ import {
 import type { ForegroundCrawlState } from '@loci/shared'
 import type { LocalBrowserCrawler, BrowserInstallPrompt } from './browser-crawler.js'
 import {
+  emptyCrawlProgress,
   explicitPageProgress,
   mergeCrawlProgress,
   mergeExplicitPageProgress,
+  prepareBrowserForCrawl,
   resolveSourceBatchInterval
 } from './crawl-progress-utils.js'
 export {
@@ -163,13 +165,7 @@ async function acquireAndFetch(
   }
 
   let runId: string | undefined
-  const initial: CrawlProgress = {
-    queued: urls.length + invalidCount,
-    processed: 0,
-    succeeded: 0,
-    failed: 0,
-    limitReached: false
-  }
+  const initial = emptyCrawlProgress(urls.length + invalidCount)
   let latestProgress = initial
   try {
     signal?.throwIfAborted()
@@ -285,7 +281,7 @@ function resultFromRecentInvalidRun(
   return {
     runId: latest.id,
     items: [],
-    progress: { queued: 0, processed: 0, succeeded: 0, failed: 0, limitReached: false }
+    progress: emptyCrawlProgress()
   }
 }
 
@@ -377,9 +373,14 @@ export function fetchSourceExplicitPages(options: {
     crawler: {
       fetchPage: (url, request) => options.browser.fetchPage(url, request)
     },
-    beforeBrowserCrawl: async () => {
-      if (fetchMode === 'auto') return options.browser.isInstalled()
-      await options.browser.ensureInstalled(options.onBrowserMissing)
-    }
+    beforeBrowserCrawl: () =>
+      prepareBrowserForCrawl({
+        browser: options.browser,
+        url: options.urls[0] ?? options.source.firstUrl,
+        progress: () => emptyCrawlProgress(options.urls.length),
+        reportProgress: options.onProgress,
+        onBrowserMissing: options.onBrowserMissing,
+        signal: options.signal
+      })
   })
 }

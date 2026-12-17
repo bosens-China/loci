@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { parseGithubRepositoryUrl } from '@loci/core'
+import { formatGithubSourceIdentity, parseGithubRepositoryUrl } from '@loci/core'
 import { DEFAULT_LIBRARY_CATEGORY, DEFAULT_LIBRARY_VERSION } from '@loci/shared'
 import { ensureCategory, seedCategories } from './category-database.js'
 import type { LociBackup } from './database-backup-schema.js'
@@ -16,8 +16,9 @@ function normalizeSource(source: LociBackup['data']['sources'][number]) {
       source.source_type === 'cloud'
         ? (source.source_identity ?? null)
         : source.source_identity?.trim() ||
-          repository?.identity ||
-          createWebSourceIdentity(source.hostname, source.scope_path ?? '/'),
+          (repository
+            ? formatGithubSourceIdentity(repository, source.scope_path ?? '/')
+            : createWebSourceIdentity(source.hostname, source.scope_path ?? '/')),
     category: source.category?.trim() || DEFAULT_LIBRARY_CATEGORY,
     version: source.version?.trim() || DEFAULT_LIBRARY_VERSION
   }

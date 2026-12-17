@@ -283,6 +283,7 @@ describe('explicit page service', () => {
 
 function fakeBrowser(fetchPage: (url: string) => Promise<CrawledPage>): LocalBrowserCrawler {
   return {
+    isInstalled: () => true,
     fetchPage,
     ensureInstalled: async () => undefined,
     close: async () => undefined

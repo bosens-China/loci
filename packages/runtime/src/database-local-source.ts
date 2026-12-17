@@ -91,7 +91,9 @@ export function assertLocalSourceIdentityAvailable(
     .get()
   if (duplicate) {
     throw new Error(
-      github ? '这个 GitHub 仓库已经存在于文档源中' : '这个域名和收录范围已经存在于文档源中'
+      github
+        ? '这个 GitHub 仓库和收录范围已经存在于文档源中'
+        : '这个域名和收录范围已经存在于文档源中'
     )
   }
 }

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
 import type {
   BrowserOperationKind,
   BrowserOperationPhase,
@@ -12,35 +11,49 @@ import {
   runBrowserCommand,
   type BrowserCommandProgress
 } from './browser-crawler.js'
-import { acquireRuntimeLock, type RuntimeLock } from './runtime-lock.js'
+import {
+  awaitWithSignal,
+  cloneOperation,
+  combineLocks,
+  verifiedStatus,
+  waitForDelay,
+  type BrowserVerification
+} from './browser-operation-utils.js'
+import {
+  readBrowserReadyMarker,
+  readExecutableSignature,
+  readExecutableStat,
+  removeBrowserReadyMarker,
+  writeBrowserReadyMarker
+} from './browser-ready-marker.js'
+import { acquireRuntimeLock, RuntimeLockedError, type RuntimeLock } from './runtime-lock.js'
 
-interface BrowserVerification {
-  installed: boolean
-  executable: string
-  launchable: boolean
-  chromiumVersion: string | null
-  playwrightVersion: string
-  error: string | null
-}
+const DEFAULT_LOCK_POLL_INTERVAL_MS = 150
 
-interface BrowserManagerOptions {
+export interface BrowserManagerOptions {
   browsersPath: string
   lockRoot: string
   usageLockRoot?: string
   owner: string
+  pollIntervalMs?: number
   beforeUninstall?: () => Promise<void>
   assertCanUninstall?: () => void
   onChange?: (status: BrowserOperationStatus) => void
   runCommand?: typeof runBrowserCommand
   verify?: (browsersPath: string) => Promise<BrowserVerification>
+  isReady?: (browsersPath: string) => boolean
 }
 
 interface ActiveOperation {
   id: string
+  kind: BrowserOperationKind
   promise: Promise<void>
+  controller: AbortController
+  cancellableWhenNoWaiters: boolean
+  waiters: number
 }
 
-/** CLI 与本机 Web 共享的浏览器管理状态机；文件锁负责跨进程互斥。 */
+/** CLI 与本机 Web 共享的浏览器管理状态机；文件锁与原子就绪标记保障跨进程单飞安装。 */
 export class BrowserManager {
   private operation: BrowserOperationStatus | null = null
   private active: ActiveOperation | null = null
@@ -50,40 +63,44 @@ export class BrowserManager {
   private readonly listeners = new Set<(operation: BrowserOperationStatus) => void>()
   private readonly runCommand: typeof runBrowserCommand
   private readonly verify: (browsersPath: string) => Promise<BrowserVerification>
+  private readonly verifyUnmarked: (browsersPath: string) => Promise<BrowserVerification>
+  private readonly isReady: (browsersPath: string) => boolean
+  private readonly pollIntervalMs: number
   private readonly hasCustomVerify: boolean
 
   constructor(private readonly options: BrowserManagerOptions) {
     this.runCommand = options.runCommand ?? runBrowserCommand
     this.verify = options.verify ?? browserStatus
+    this.verifyUnmarked =
+      options.verify ?? ((path) => browserStatus(path, { requireReadyMarker: false }))
+    this.isReady = options.isReady ?? ((path) => browserInstallationStatus(path).installed)
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_LOCK_POLL_INTERVAL_MS
     this.hasCustomVerify = options.verify !== undefined
+  }
+
+  isInstalled(): boolean {
+    return this.isReady(this.options.browsersPath)
   }
 
   async getStatus(): Promise<LocalBrowserStatus> {
     if (this.active) return this.activeStatus()
-    // 可执行文件仍存在且路径与修改时间未变化时复用上次启动验证结果，避免每次轮询冷启动浏览器。
+    // 可执行文件仍存在且路径、修改时间与就绪状态未变化时复用上次验证结果，避免冷启动浏览器。
     if (this.verified && this.verifiedSignature !== null) {
-      const expectedPath = this.hasCustomVerify
-        ? this.verified.executablePath
-        : browserInstallationStatus(this.options.browsersPath).executable
+      const installation = this.hasCustomVerify
+        ? null
+        : browserInstallationStatus(this.options.browsersPath)
+      const expectedPath = installation ? installation.executable : this.verified.executablePath
       const signature =
         expectedPath === this.verified.executablePath ? readExecutableSignature(expectedPath) : null
-      if (signature !== null && signature === this.verifiedSignature) {
+      const readyMatches = !installation || installation.installed === this.verified.installed
+      if (signature !== null && signature === this.verifiedSignature && readyMatches) {
         return { ...this.verified, operation: cloneOperation(this.operation) }
       }
     }
     this.verifying ??= (async () => {
       try {
         const checked = await this.verify(this.options.browsersPath)
-        this.verified = {
-          installed: checked.installed,
-          launchable: checked.launchable,
-          executablePath: checked.executable,
-          chromiumVersion: checked.chromiumVersion,
-          playwrightVersion: checked.playwrightVersion,
-          checkedAt: new Date().toISOString(),
-          error: checked.error,
-          operation: cloneOperation(this.operation)
-        }
+        this.verified = verifiedStatus(checked, this.operation)
         this.verifiedSignature = readExecutableSignature(checked.executable)
         return this.verified
       } finally {
@@ -92,6 +109,50 @@ export class BrowserManager {
     })()
     const current = await this.verifying
     return { ...current, operation: cloneOperation(this.operation) }
+  }
+
+  /** 按需确保无头浏览器已安装并验证通过：进程内共享 Promise，跨进程抢锁排队并双重检查。 */
+  async ensureInstalled(signal?: AbortSignal): Promise<LocalBrowserStatus> {
+    signal?.throwIfAborted()
+    if (!this.active && this.isReady(this.options.browsersPath)) return this.readyStatus()
+    while (true) {
+      signal?.throwIfAborted()
+      if (this.active) {
+        if (this.active.kind === 'install' && !this.active.controller.signal.aborted) {
+          await this.awaitActiveOperation(this.active, signal)
+          if (this.isReady(this.options.browsersPath)) return this.readyStatus()
+          continue
+        }
+        await awaitWithSignal(
+          this.active.promise.catch(() => undefined),
+          signal
+        )
+        continue
+      }
+      if (this.isReady(this.options.browsersPath)) return this.readyStatus()
+      let lock: RuntimeLock
+      try {
+        lock = acquireRuntimeLock(
+          this.options.lockRoot,
+          'browser-management',
+          `${this.options.owner}安装无头浏览器`
+        )
+      } catch (error) {
+        if (error instanceof RuntimeLockedError && error.key === 'browser-management') {
+          await waitForDelay(this.pollIntervalMs, signal)
+          continue
+        }
+        throw error
+      }
+      // 拿到跨进程锁后再次确认就绪标记（double-checked locking），防止在竞争窗口中重复安装。
+      if (this.isReady(this.options.browsersPath)) {
+        lock.release()
+        return this.readyStatus()
+      }
+      const active = this.launchWithLock('install', lock, true)
+      await this.awaitActiveOperation(active, signal)
+      return this.readyStatus()
+    }
   }
 
   start(kind: BrowserOperationKind): BrowserOperationStatus {
@@ -121,27 +182,12 @@ export class BrowserManager {
       operationLock.release()
       throw error
     }
-    const lock = combineLocks(operationLock, usageLock)
-    const operation: BrowserOperationStatus = {
-      id: randomUUID(),
-      kind,
-      state: 'running',
-      phase: kind === 'install' ? 'preparing' : 'removing',
-      progress: kind === 'install' ? 0 : null,
-      message: kind === 'install' ? '正在准备浏览器安装' : '正在准备卸载浏览器',
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      error: null
-    }
-    this.operation = operation
-    this.notify()
-    const promise = this.execute(operation, lock)
-    this.active = { id: operation.id, promise }
-    void promise.catch(() => undefined)
-    return cloneOperation(operation)!
+    this.launchWithLock(kind, combineLocks(operationLock, usageLock), false)
+    return cloneOperation(this.operation)!
   }
 
   async run(kind: BrowserOperationKind): Promise<LocalBrowserStatus> {
+    if (kind === 'install') return this.ensureInstalled()
     const operation = this.start(kind)
     const active = this.active
     if (active?.id === operation.id) await active.promise
@@ -158,10 +204,59 @@ export class BrowserManager {
     return () => this.listeners.delete(listener)
   }
 
-  private async execute(operation: BrowserOperationStatus, lock: RuntimeLock): Promise<void> {
+  private launchWithLock(
+    kind: BrowserOperationKind,
+    lock: RuntimeLock,
+    cancellableWhenNoWaiters: boolean
+  ): ActiveOperation {
+    const operation: BrowserOperationStatus = {
+      id: randomUUID(),
+      kind,
+      state: 'running',
+      phase: kind === 'install' ? 'preparing' : 'removing',
+      progress: kind === 'install' ? 0 : null,
+      message: kind === 'install' ? '正在准备浏览器安装' : '正在准备卸载浏览器',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      error: null
+    }
+    this.operation = operation
+    this.notify()
+    const controller = new AbortController()
+    const promise = this.execute(operation, lock, controller.signal)
+    const active: ActiveOperation = {
+      id: operation.id,
+      kind,
+      promise,
+      controller,
+      cancellableWhenNoWaiters,
+      waiters: 0
+    }
+    this.active = active
+    void promise.catch(() => undefined)
+    return active
+  }
+
+  private async awaitActiveOperation(active: ActiveOperation, signal?: AbortSignal): Promise<void> {
+    active.waiters += 1
+    try {
+      await awaitWithSignal(active.promise, signal)
+    } finally {
+      active.waiters -= 1
+      if (active.cancellableWhenNoWaiters && active.waiters === 0 && signal?.aborted) {
+        active.controller.abort(signal.reason)
+      }
+    }
+  }
+
+  private async execute(
+    operation: BrowserOperationStatus,
+    lock: RuntimeLock,
+    signal: AbortSignal
+  ): Promise<void> {
     this.verifiedSignature = null
     try {
-      if (operation.kind === 'install') await this.install(operation)
+      if (operation.kind === 'install') await this.install(operation, signal)
       else await this.uninstall(operation)
       operation.state = 'succeeded'
       operation.progress = 100
@@ -182,13 +277,25 @@ export class BrowserManager {
     }
   }
 
-  private async install(operation: BrowserOperationStatus): Promise<void> {
-    await this.runCommand(this.options.browsersPath, 'install', (progress) =>
-      this.updateInstallProgress(operation, progress)
+  private async install(operation: BrowserOperationStatus, signal: AbortSignal): Promise<void> {
+    await this.runCommand(
+      this.options.browsersPath,
+      'install',
+      (progress) => this.updateInstallProgress(operation, progress),
+      signal
     )
+    signal.throwIfAborted()
     this.update(operation, 'validating', 100, '正在验证浏览器能否启动')
-    const checked = await this.verify(this.options.browsersPath)
+    const checked = await this.verifyUnmarked(this.options.browsersPath)
+    signal.throwIfAborted()
     if (!checked.launchable) throw new Error(checked.error ?? '浏览器安装后仍无法启动')
+    if (!this.hasCustomVerify || readExecutableStat(checked.executable) !== null) {
+      writeBrowserReadyMarker(
+        this.options.browsersPath,
+        checked.executable,
+        checked.playwrightVersion
+      )
+    }
     this.verified = verifiedStatus(checked, operation)
     this.verifiedSignature = readExecutableSignature(checked.executable)
   }
@@ -196,8 +303,10 @@ export class BrowserManager {
   private async uninstall(operation: BrowserOperationStatus): Promise<void> {
     this.update(operation, 'removing', null, '正在停止浏览器并清理安装文件')
     await this.options.beforeUninstall?.()
+    removeBrowserReadyMarker(this.options.browsersPath)
     await this.runCommand(this.options.browsersPath, 'uninstall')
-    const checked = await this.verify(this.options.browsersPath)
+    removeBrowserReadyMarker(this.options.browsersPath)
+    const checked = await this.verifyUnmarked(this.options.browsersPath)
     if (checked.installed) throw new Error('浏览器卸载完成，但安装文件仍然存在')
     this.verified = verifiedStatus(checked, operation)
     this.verifiedSignature = readExecutableSignature(checked.executable)
@@ -223,6 +332,25 @@ export class BrowserManager {
     this.notify()
   }
 
+  private readyStatus(): LocalBrowserStatus {
+    const installation = browserInstallationStatus(this.options.browsersPath)
+    const signature = readExecutableSignature(installation.executable)
+    if (this.verified && signature !== null && signature === this.verifiedSignature) {
+      return { ...this.verified, operation: cloneOperation(this.operation) }
+    }
+    const marker = readBrowserReadyMarker(this.options.browsersPath)
+    return {
+      installed: true,
+      launchable: true,
+      executablePath: marker?.executable ?? installation.executable,
+      chromiumVersion: this.verified?.chromiumVersion ?? null,
+      playwrightVersion: marker?.playwrightVersion ?? installation.playwrightVersion,
+      checkedAt: marker?.verifiedAt ?? new Date().toISOString(),
+      error: null,
+      operation: cloneOperation(this.operation)
+    }
+  }
+
   private activeStatus(): LocalBrowserStatus {
     const installation = browserInstallationStatus(this.options.browsersPath)
     return {
@@ -242,45 +370,5 @@ export class BrowserManager {
     const operation = cloneOperation(this.operation)!
     this.options.onChange?.(operation)
     for (const listener of this.listeners) listener(operation)
-  }
-}
-
-function combineLocks(primary: RuntimeLock, secondary: RuntimeLock | undefined): RuntimeLock {
-  return {
-    path: primary.path,
-    release: () => {
-      secondary?.release()
-      primary.release()
-    }
-  }
-}
-
-function verifiedStatus(
-  checked: BrowserVerification,
-  operation: BrowserOperationStatus
-): LocalBrowserStatus {
-  return {
-    installed: checked.installed,
-    launchable: checked.launchable,
-    executablePath: checked.executable,
-    chromiumVersion: checked.chromiumVersion,
-    playwrightVersion: checked.playwrightVersion,
-    checkedAt: new Date().toISOString(),
-    error: checked.error,
-    operation: cloneOperation(operation)
-  }
-}
-
-function cloneOperation(operation: BrowserOperationStatus | null): BrowserOperationStatus | null {
-  return operation ? { ...operation } : null
-}
-
-function readExecutableSignature(executablePath: string): string | null {
-  if (!executablePath) return null
-  try {
-    const stat = statSync(executablePath)
-    return stat.isFile() ? `${executablePath}:${stat.mtimeMs}:${stat.size}` : null
-  } catch {
-    return null
   }
 }

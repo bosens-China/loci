@@ -1,5 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { isPathExcluded, isUrlInScope, toOpenApiLogicalUrl } from '@loci/core'
+import {
+  isPathExcluded,
+  isRepoPathInScope,
+  isUrlInScope,
+  toGithubLogicalPathUrl,
+  toOpenApiLogicalUrl
+} from '@loci/core'
 
 /** 编辑为更窄范围或更新排除规则时，同步移除越界正文与全文索引，并保护 OpenAPI 派生文档不被入口范围误删。 */
 export function deleteDocumentsOutsideScope(
@@ -7,7 +13,8 @@ export function deleteDocumentsOutsideScope(
   sourceId: string,
   hostname: string,
   scopePath: string,
-  excludePathPattern?: string | null
+  excludePathPattern?: string | null,
+  kind: 'web' | 'github' = 'web'
 ): number {
   const documents = database
     .prepare(
@@ -22,6 +29,13 @@ export function deleteDocumentsOutsideScope(
     explicit_url: string | null
   }>
   const outside = documents.filter((document) => {
+    if (kind === 'github') {
+      if (!document.relative_path) return false
+      return (
+        !isRepoPathInScope(document.relative_path, scopePath) ||
+        isPathExcluded(toGithubLogicalPathUrl(document.relative_path), excludePathPattern)
+      )
+    }
     if (isOpenApiDerivedDocumentUrl(document.url)) {
       if (!isUrlInScope(document.url, hostname, '/')) return true
       if (isPathExcluded(document.url, excludePathPattern)) return true

@@ -9,6 +9,7 @@ import {
   DEFAULT_LIBRARY_VERSION,
   DEFAULT_LIBRARY_CATEGORY,
   deriveSourceName,
+  extractGithubUrlScopePath,
   getSourcePatchContentRemovalRisk,
   parseGithubRepositoryUrl,
   type CrawlProgress,
@@ -76,14 +77,14 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
   })
   const browser =
     options.browser ??
-    new LocalBrowserCrawler(browsersPath, async () => {
-      await browserManager.run('install')
+    new LocalBrowserCrawler(browsersPath, async (signal) => {
+      await browserManager.ensureInstalled(signal)
     })
   const agentIntegration = options.agentIntegration
     ? new AgentIntegrationService({
         ...options.agentIntegration,
-        database,
-        dataDir
+        dataDir,
+        owner
       })
     : undefined
   const activePages = new Map<string, ForegroundCrawlState & { runId: string }>()
@@ -147,18 +148,22 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
     { url, kind, ...patch },
     allowContentRemoval = true
   ) =>
-    writeMetadata(() =>
-      database.upsertSource(
+    writeMetadata(() => {
+      const githubRepo = parseGithubRepositoryUrl(url)
+      return database.upsertSource(
         {
           ...DOCUMENT_SOURCE_DEFAULTS,
           url,
           kind,
-          name: parseGithubRepositoryUrl(url)?.repo ?? deriveSourceName(url),
+          name: githubRepo?.repo ?? deriveSourceName(url),
+          scopePath: githubRepo
+            ? extractGithubUrlScopePath(url)
+            : DOCUMENT_SOURCE_DEFAULTS.scopePath,
           ...patch
         },
         (source, save) => applySourceConfig(source, patch, allowContentRemoval, save)
       )
-    )
+    })
 
   const runOnce = createLocalSourceCrawlRunner({
     dataDir,

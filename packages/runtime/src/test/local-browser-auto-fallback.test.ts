@@ -34,12 +34,14 @@ describe('本地自动抓取降级', () => {
     }
   })
 
-  it('浏览器未安装时直接使用 HTTP 且不触发安装提示', async () => {
+  it('浏览器未安装且 HTTP 返回实质正文时直接使用 HTTP 且不触发安装', async () => {
     const root = mkdtempSync(join(tmpdir(), 'loci-auto-http-'))
     const server = createServer((request, response) => {
       if (request.url === '/guide') {
         response.setHeader('content-type', 'text/html; charset=utf-8')
-        response.end('<html><title>Docs</title><main><h1>HTTP docs</h1></main></html>')
+        response.end(
+          '<html><title>Docs</title><main><h1>HTTP docs</h1><p>This guide explains how Loci fetches static technical documentation directly over HTTP without booting a headless browser.</p></main></html>'
+        )
         return
       }
       response.statusCode = 404
@@ -79,6 +81,80 @@ describe('本地自动抓取降级', () => {
         runtime.crawlSource(source.id, undefined, onBrowserMissing)
       ).resolves.toMatchObject({ succeeded: 1, failed: 0 })
       expect(runtime.database.getSourceConfig(source.id).fetchMode).toBe('http')
+      expect(ensureInstalled).not.toHaveBeenCalled()
+      expect(fetchPage).not.toHaveBeenCalled()
+    } finally {
+      await runtime.close()
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      )
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('auto 模式遇到空 SPA 壳且未安装浏览器时自动汇报状态并触发按需安装', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'loci-auto-spa-lazy-install-'))
+    const server = createServer((request, response) => {
+      if (request.url === '/app') {
+        response.setHeader('content-type', 'text/html; charset=utf-8')
+        response.end(
+          '<!doctype html><html><head><title>App</title></head><body><div id="root"></div><noscript>Please enable JavaScript</noscript></body></html>'
+        )
+        return
+      }
+      response.statusCode = 404
+      response.end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('无法读取测试服务地址')
+
+    let installed = false
+    const ensureInstalled = vi.fn(async (_prompt, signal?: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal)
+      installed = true
+    })
+    const fetchPage = vi.fn(async (url: string) => ({
+      url,
+      status: 200,
+      page: {
+        title: 'SPA Docs',
+        language: 'en',
+        markdown:
+          '# SPA Docs\n\nRendered content loaded via headless browser after lazy installation.',
+        links: []
+      }
+    }))
+    const browser = {
+      isInstalled: () => installed,
+      fetchPage,
+      ensureInstalled,
+      close: async () => undefined
+    } as unknown as LocalBrowserCrawler
+    const runtime = createLocalRuntime({
+      dataDir: join(root, 'data'),
+      cacheDir: join(root, 'cache'),
+      browser
+    })
+
+    try {
+      const source = runtime.createSource({
+        name: 'SPA Docs',
+        url: `http://127.0.0.1:${address.port}/app`,
+        mode: 'auto',
+        pageLimit: 1,
+        scopePath: '/',
+        httpConcurrency: 1,
+        browserConcurrency: 1
+      })
+      const titles: string[] = []
+      const progress = await runtime.crawlSource(source.id, (current) => {
+        if (current.node?.title) titles.push(current.node.title)
+      })
+      expect(progress).toMatchObject({ succeeded: 1, failed: 0 })
+      expect(ensureInstalled).toHaveBeenCalledTimes(1)
+      expect(titles).toContain('正在首次准备动态页面渲染组件')
+      expect(runtime.database.getSourceConfig(source.id).fetchMode).toBe('browser')
     } finally {
       await runtime.close()
       await new Promise<void>((resolve, reject) =>

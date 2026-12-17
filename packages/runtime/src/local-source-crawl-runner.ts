@@ -19,6 +19,7 @@ import {
   mergeCrawlProgress,
   mergeExplicitPageProgress,
   partitionExplicitTargets,
+  prepareBrowserForCrawl,
   resolveSourceBatchInterval
 } from './crawl-progress-utils.js'
 import { fetchSourceExplicitPages, runExplicitPageFetch } from './explicit-page-service.js'
@@ -207,10 +208,15 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
                 })
               },
               crawler: { fetchPage: (url, request) => browser.fetchPage(url, request) },
-              beforeBrowserCrawl: async () => {
-                if (source.fetchMode === 'auto') return browser.isInstalled()
-                await browser.ensureInstalled(onBrowserMissing)
-              },
+              beforeBrowserCrawl: () =>
+                prepareBrowserForCrawl({
+                  browser,
+                  url: source.firstUrl,
+                  progress: () => states.get(sourceId)?.progress ?? initialProgress,
+                  reportProgress,
+                  onBrowserMissing,
+                  signal
+                }),
               onDocument: (document) => {
                 documents.push({ ...document, sourceId })
               },

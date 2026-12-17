@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
 import {
   assertSafeTargetUrl,
@@ -9,11 +9,31 @@ import {
   type CrawledPage,
   type RenderedPageRequest
 } from '@loci/core'
+import {
+  BROWSER_READY_MARKER_FILE,
+  isBrowserReady,
+  readBrowserReadyMarker,
+  readExecutableStat,
+  removeBrowserReadyMarker,
+  writeBrowserReadyMarker,
+  type BrowserReadyMarker
+} from './browser-ready-marker.js'
+
+export {
+  BROWSER_READY_MARKER_FILE,
+  isBrowserReady,
+  readBrowserReadyMarker,
+  readExecutableStat,
+  removeBrowserReadyMarker,
+  writeBrowserReadyMarker,
+  type BrowserReadyMarker
+}
 
 type PlaywrightModule = typeof import('playwright-core')
 type Browser = Awaited<ReturnType<PlaywrightModule['chromium']['launch']>>
 type PlaywrightRegistryBundle = {
   registry: {
+    registryDirectory?: string
     registry: {
       findExecutable(name: string): { executablePath(): string } | undefined
     }
@@ -36,8 +56,7 @@ export class LocalBrowserCrawler {
 
   constructor(
     private readonly browsersPath: string,
-    private readonly installBrowser: () => Promise<void> = () =>
-      runBrowserCommand(browsersPath, 'install')
+    private readonly installBrowser?: (signal?: AbortSignal) => Promise<void>
   ) {}
 
   async fetchPage(url: string, request: RenderedPageRequest = {}): Promise<CrawledPage> {
@@ -46,7 +65,7 @@ export class LocalBrowserCrawler {
     if (!this.crawler) {
       configureBrowserPath(this.browsersPath)
       this.crawler = new PooledBrowserCrawler({
-        executablePath: resolveHeadlessShellExecutable(),
+        executablePath: resolveHeadlessShellExecutable(this.browsersPath),
         guardRequest: async (targetUrl, navigation, pageRequest) => {
           await assertSafeTargetUrl(targetUrl, {
             originHostname: pageRequest.hostname,
@@ -68,11 +87,11 @@ export class LocalBrowserCrawler {
     return this.closePromise
   }
 
-  async ensureInstalled(onMissing?: BrowserInstallPrompt): Promise<void> {
-    await ensureBrowserInstalled(this.browsersPath, onMissing, this.installBrowser)
+  async ensureInstalled(onMissing?: BrowserInstallPrompt, signal?: AbortSignal): Promise<void> {
+    await ensureBrowserInstalled(this.browsersPath, onMissing, this.installBrowser, signal)
   }
 
-  /** 只检查本地安装文件，不启动 Chromium。 */
+  /** 只检查本地可执行文件与原子就绪标记，不启动 Chromium。 */
   isInstalled(): boolean {
     return browserInstallationStatus(this.browsersPath).installed
   }
@@ -81,19 +100,35 @@ export class LocalBrowserCrawler {
 export async function ensureBrowserInstalled(
   browsersPath: string,
   onMissing?: BrowserInstallPrompt,
-  installBrowser: () => Promise<void> = () => runBrowserCommand(browsersPath, 'install')
+  installBrowser?: (signal?: AbortSignal) => Promise<void>,
+  signal?: AbortSignal
 ): Promise<void> {
-  configureBrowserPath(browsersPath)
-  const executable = resolveHeadlessShellExecutable()
-  if (isExecutable(executable)) return
-  if (!onMissing) throw new Error('未安装 Chromium headless shell，请先运行 loci browser install。')
-  await onMissing(installBrowser)
-  if (!isExecutable(executable)) {
-    throw new Error('浏览器安装完成，但没有找到 Chromium headless shell 可执行文件。')
+  signal?.throwIfAborted()
+  const installation = browserInstallationStatus(browsersPath)
+  if (installation.installed) return
+  const runInstall = async (): Promise<void> => {
+    if (installBrowser) {
+      await installBrowser(signal)
+      return
+    }
+    await runBrowserCommand(browsersPath, 'install', undefined, signal)
+    signal?.throwIfAborted()
+    const checked = await browserStatus(browsersPath, { requireReadyMarker: false })
+    signal?.throwIfAborted()
+    if (!checked.launchable) throw new Error(checked.error ?? '浏览器安装后仍无法启动')
+    writeBrowserReadyMarker(browsersPath, checked.executable, checked.playwrightVersion)
+  }
+  if (onMissing) await onMissing(runInstall)
+  else await runInstall()
+  if (!browserInstallationStatus(browsersPath).installed) {
+    throw new Error('浏览器安装完成，但尚未通过就绪校验。')
   }
 }
 
-export async function browserStatus(browsersPath: string): Promise<{
+export async function browserStatus(
+  browsersPath: string,
+  options?: { requireReadyMarker?: boolean }
+): Promise<{
   installed: boolean
   executable: string
   launchable: boolean
@@ -101,8 +136,13 @@ export async function browserStatus(browsersPath: string): Promise<{
   playwrightVersion: string
   error: string | null
 }> {
-  const installation = browserInstallationStatus(browsersPath)
-  const { installed, executable, playwrightVersion } = installation
+  configureBrowserPath(browsersPath)
+  const executable = resolveHeadlessShellExecutable(browsersPath)
+  const playwrightVersion = resolvePlaywrightVersion()
+  const requireReadyMarker = options?.requireReadyMarker ?? true
+  const installed = requireReadyMarker
+    ? isBrowserReady(browsersPath, executable, playwrightVersion)
+    : readExecutableStat(executable) !== null
   if (!installed) {
     return {
       installed,
@@ -143,21 +183,22 @@ export function browserInstallationStatus(browsersPath: string): {
   playwrightVersion: string
 } {
   configureBrowserPath(browsersPath)
-  const executable = resolveHeadlessShellExecutable()
-  const packageFile = require.resolve('playwright-core/package.json')
-  const packageInfo = require(packageFile) as { version?: unknown }
+  const executable = resolveHeadlessShellExecutable(browsersPath)
+  const playwrightVersion = resolvePlaywrightVersion()
   return {
-    installed: isExecutable(executable),
+    installed: isBrowserReady(browsersPath, executable, playwrightVersion),
     executable,
-    playwrightVersion: typeof packageInfo.version === 'string' ? packageInfo.version : 'unknown'
+    playwrightVersion
   }
 }
 
 export async function runBrowserCommand(
   browsersPath: string,
   command: 'install' | 'uninstall',
-  onProgress?: (progress: BrowserCommandProgress) => void
+  onProgress?: (progress: BrowserCommandProgress) => void,
+  signal?: AbortSignal
 ): Promise<void> {
+  signal?.throwIfAborted()
   mkdirSync(browsersPath, { recursive: true })
   const packageFile = require.resolve('playwright-core/package.json')
   const cliFile = join(dirname(packageFile), 'cli.js')
@@ -167,16 +208,36 @@ export async function runBrowserCommand(
       stdio: onProgress ? ['ignore', 'pipe', 'pipe'] : 'inherit',
       env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersPath }
     })
+    let aborted = false
+    let killTimer: NodeJS.Timeout | undefined
+    const cleanup = () => {
+      if (killTimer) clearTimeout(killTimer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      aborted = true
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), 2_000)
+      killTimer.unref()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
     if (onProgress) {
       collectBrowserCommandOutput(child.stdout, onProgress)
       collectBrowserCommandOutput(child.stderr, onProgress)
     }
-    child.once('error', reject)
-    child.once('exit', (code) =>
-      code === 0
-        ? resolve()
-        : reject(new Error(`浏览器${command === 'install' ? '安装' : '卸载'}失败`))
-    )
+    child.once('error', (error) => {
+      cleanup()
+      reject(error)
+    })
+    child.once('exit', (code) => {
+      cleanup()
+      if (aborted) {
+        reject(signal?.reason ?? new Error('浏览器操作已取消'))
+        return
+      }
+      if (code === 0) resolve()
+      else reject(new Error(`浏览器${command === 'install' ? '安装' : '卸载'}失败`))
+    })
   })
 }
 
@@ -217,26 +278,27 @@ function configureBrowserPath(path: string): void {
   process.env.PLAYWRIGHT_BROWSERS_PATH = path
 }
 
-/** 使用 Playwright 自身的版本与平台映射解析受管 headless shell。 */
-function resolveHeadlessShellExecutable(): string {
+function resolvePlaywrightVersion(): string {
+  const packageFile = require.resolve('playwright-core/package.json')
+  const packageInfo = require(packageFile) as { version?: unknown }
+  return typeof packageInfo.version === 'string' ? packageInfo.version : 'unknown'
+}
+
+/** 使用 Playwright 自身的版本与平台映射解析受管 headless shell，避免模块级缓存串用旧目录。 */
+function resolveHeadlessShellExecutable(browsersPath: string): string {
+  configureBrowserPath(browsersPath)
   const bundle = require('playwright-core/lib/coreBundle') as PlaywrightRegistryBundle
   const executable = bundle.registry.registry.findExecutable(HEADLESS_SHELL)?.executablePath()
   if (!executable) throw new Error('当前平台不支持 Chromium headless shell。')
-  return executable
+  const registryRoot = bundle.registry.registryDirectory
+  if (!registryRoot) return executable
+  const relativeExecutable = relative(registryRoot, executable)
+  return relativeExecutable && !relativeExecutable.startsWith('..')
+    ? join(resolve(browsersPath), relativeExecutable)
+    : executable
 }
 
-async function launchHeadlessShell(
-  executablePath = resolveHeadlessShellExecutable()
-): Promise<Browser> {
+async function launchHeadlessShell(executablePath: string): Promise<Browser> {
   const { chromium } = await import('playwright-core')
   return chromium.launch({ headless: true, executablePath })
-}
-
-function isExecutable(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
 }

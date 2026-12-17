@@ -1,6 +1,34 @@
 import type { CrawlProgress, ExplicitPageResult } from '@loci/core'
 import type { AppSettings, HostnameCrawlPolicy } from '@loci/shared'
+import type { BrowserInstallPrompt, LocalBrowserCrawler } from './browser-crawler.js'
 import type { StoredDocument } from './document-content-database.js'
+
+/** 抓取需要浏览器渲染时按需准备无头浏览器，并在首次安装前汇报明确状态。 */
+export async function prepareBrowserForCrawl(options: {
+  browser: Pick<LocalBrowserCrawler, 'isInstalled' | 'ensureInstalled'>
+  url: string
+  progress: () => CrawlProgress
+  reportProgress?: (progress: CrawlProgress) => void
+  onBrowserMissing?: BrowserInstallPrompt
+  signal?: AbortSignal
+}): Promise<boolean> {
+  if (options.browser.isInstalled()) return true
+  options.reportProgress?.({
+    ...options.progress(),
+    node: {
+      id: options.url,
+      url: options.url,
+      title: '正在首次准备动态页面渲染组件',
+      status: 'running'
+    }
+  })
+  await options.browser.ensureInstalled(options.onBrowserMissing, options.signal)
+  return true
+}
+
+export function emptyCrawlProgress(queued = 0): CrawlProgress {
+  return { queued, processed: 0, succeeded: 0, failed: 0, limitReached: false }
+}
 
 /** 解析生效的批次间隔（域名策略优先于全局设置）。 */
 export function resolveSourceBatchInterval(

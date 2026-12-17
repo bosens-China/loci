@@ -1,11 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  browserInstallationStatus,
   browserStatus,
   ensureBrowserInstalled,
-  parseBrowserCommandProgress
+  parseBrowserCommandProgress,
+  writeBrowserReadyMarker
 } from '../browser-crawler.js'
 
 const { closeBrowser, launchBrowser } = vi.hoisted(() => ({
@@ -39,14 +41,62 @@ describe('browserStatus', () => {
     expect(status.executable).toContain(directory)
     expect(status.executable).toContain('chromium_headless_shell-')
     expect(status.executable).not.toMatch(/[\\/]chromium-\d+/)
+    expect(launchBrowser).not.toHaveBeenCalled()
   })
 
-  it('缺失时要求非交互调用方先手动安装', async () => {
-    await expect(ensureBrowserInstalled(directory)).rejects.toThrow('loci browser install')
+  it('仅有未校验可执行文件但缺少就绪标记时仍视为未就绪且不启动', async () => {
+    const missing = browserInstallationStatus(directory)
+    createExecutable(missing.executable)
+
+    expect(browserInstallationStatus(directory).installed).toBe(false)
+    const status = await browserStatus(directory)
+    expect(status).toMatchObject({ installed: false, launchable: false, error: null })
+    expect(launchBrowser).not.toHaveBeenCalled()
+
+    const verified = await browserStatus(directory, { requireReadyMarker: false })
+    expect(verified).toMatchObject({
+      installed: true,
+      executable: missing.executable,
+      launchable: true,
+      chromiumVersion: '133.0',
+      error: null
+    })
   })
 
-  it('缺失时通过交互回调执行安装并重新检查文件', async () => {
-    const { executable } = await browserStatus(directory)
+  it('写入原子就绪标记后视为已安装，文件变更后自动失效', async () => {
+    const missing = browserInstallationStatus(directory)
+    createExecutable(missing.executable)
+    writeBrowserReadyMarker(directory, missing.executable, missing.playwrightVersion)
+
+    expect(browserInstallationStatus(directory).installed).toBe(true)
+    const status = await browserStatus(directory)
+    expect(status).toMatchObject({
+      installed: true,
+      executable: missing.executable,
+      launchable: true,
+      chromiumVersion: '133.0',
+      error: null
+    })
+
+    const nextMtime = new Date(Date.now() + 5_000)
+    utimesSync(missing.executable, nextMtime, nextMtime)
+    expect(browserInstallationStatus(directory).installed).toBe(false)
+  })
+
+  it('缺失时自动触发安装器并校验就绪标记，无需手工提示', async () => {
+    const { executable, playwrightVersion } = browserInstallationStatus(directory)
+    let installed = false
+    await ensureBrowserInstalled(directory, undefined, async () => {
+      installed = true
+      createExecutable(executable)
+      writeBrowserReadyMarker(directory, executable, playwrightVersion)
+    })
+    expect(installed).toBe(true)
+    expect(browserInstallationStatus(directory).installed).toBe(true)
+  })
+
+  it('传入交互回调时仍支持通过回调触发安装并校验就绪标记', async () => {
+    const { executable, playwrightVersion } = browserInstallationStatus(directory)
     let prompted = false
     await ensureBrowserInstalled(
       directory,
@@ -56,24 +106,11 @@ describe('browserStatus', () => {
       },
       async () => {
         createExecutable(executable)
+        writeBrowserReadyMarker(directory, executable, playwrightVersion)
       }
     )
     expect(prompted).toBe(true)
-  })
-
-  it('只安装 headless shell 时使用同一可执行文件检查启动', async () => {
-    const missing = await browserStatus(directory)
-    createExecutable(missing.executable)
-
-    const status = await browserStatus(directory)
-
-    expect(status).toMatchObject({
-      installed: true,
-      executable: missing.executable,
-      launchable: true,
-      chromiumVersion: '133.0',
-      error: null
-    })
+    expect(browserInstallationStatus(directory).installed).toBe(true)
   })
 })
 
@@ -88,6 +125,6 @@ describe('parseBrowserCommandProgress', () => {
 
 function createExecutable(path: string): void {
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, '')
+  writeFileSync(path, '#!/bin/sh\nexit 0\n')
   chmodSync(path, 0o755)
 }

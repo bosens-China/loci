@@ -19,7 +19,7 @@ describe('document source identity', () => {
       })
       expect(source).toMatchObject({
         mode: DOCUMENT_SOURCE_DEFAULTS.mode,
-        scopePath: DOCUMENT_SOURCE_DEFAULTS.scopePath
+        scopePath: '/src'
       })
       expect(
         database.updateSource(source.id, {
@@ -33,7 +33,7 @@ describe('document source identity', () => {
         })
       ).toMatchObject({
         mode: DOCUMENT_SOURCE_DEFAULTS.mode,
-        scopePath: DOCUMENT_SOURCE_DEFAULTS.scopePath
+        scopePath: '/other'
       })
       expect(() =>
         database.createSource({

@@ -1,10 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { inspectSource } from '@loci/core'
-import { DOCUMENT_SOURCE_DEFAULTS, EMBEDDING_MODEL_IDS } from '@loci/shared'
+import {
+  DOCUMENT_SOURCE_DEFAULTS,
+  EMBEDDING_MODEL_IDS,
+  extractGithubUrlScopePath,
+  parseGithubRepositoryUrl
+} from '@loci/shared'
 import { z } from 'zod'
 import type { LocalRuntime } from './local-runtime.js'
 import { handleAgentIntegrations } from './local-http-agent.js'
-import { handleLocalBrowser } from './local-http-browser.js'
 import { handleDataTransfer } from './local-http-data-transfer.js'
 import { handleUpdateApi, type UpdateApiOptions } from './local-http-update.js'
 import type { createForegroundCrawls } from './local-http-crawls.js'
@@ -80,12 +84,6 @@ const settings = z.strictObject({
   githubArchiveLimitMb: number,
   githubMarkdownLimitMb: number
 })
-const policy = z.strictObject({
-  httpConcurrency: number.nullable(),
-  browserConcurrency: number.nullable(),
-  batchIntervalMinSeconds: number.nullable(),
-  batchIntervalMaxSeconds: number.nullable()
-})
 const inspect = z.strictObject({
   url: z.httpUrl(),
   scopePath: text.optional(),
@@ -106,7 +104,6 @@ export async function handleLocalApi(
   const ok = (body: unknown, status = 200) => json(response, status, body)
   try {
     if (await handleUpdateApi(request, response, url, updateOptions)) return
-    if (await handleLocalBrowser(runtime, request, response, url)) return
     if (await handleAgentIntegrations(runtime, request, response, url)) return
     if (await handleDataTransfer(runtime, request, response, url, () => crawls.clear())) return
     if (route === '/api/categories') {
@@ -185,13 +182,20 @@ export async function handleLocalApi(
         return item ? ok(item) : ok({ error: '文档库不存在' }, 404)
       }
       if (!runtime.database.hasSource(id)) return ok({ error: '文档库不存在' }, 404)
-      if (!action && method === 'PUT')
+      if (!action && method === 'PUT') {
+        const parsed = source.parse(await readJson(request))
         return ok(
           runtime.updateSource(id, {
             ...DOCUMENT_SOURCE_DEFAULTS,
-            ...source.parse(await readJson(request))
+            ...parsed,
+            scopePath:
+              parsed.scopePath ??
+              (parseGithubRepositoryUrl(parsed.url)
+                ? extractGithubUrlScopePath(parsed.url)
+                : DOCUMENT_SOURCE_DEFAULTS.scopePath)
           })
         )
+      }
       if (action === 'tree' && method === 'GET') {
         const queries = url.searchParams.getAll('queries')
         return ok(
@@ -235,22 +239,6 @@ export async function handleLocalApi(
     if (route === '/api/settings') {
       if (method === 'GET') return ok(runtime.database.getSettings())
       if (method === 'PUT') return ok(runtime.saveSettings(settings.parse(await readJson(request))))
-    }
-    if (route === '/api/hostname-policies' && method === 'GET')
-      return ok(runtime.database.listHostnameCrawlPolicies())
-    const hostname = /^\/api\/hostname-policies\/([^/]+)$/u.exec(route)?.[1]
-    if (hostname) {
-      if (method === 'DELETE')
-        return ok({
-          deleted: runtime.deleteHostnameCrawlPolicy(decodeURIComponent(hostname))
-        })
-      if (method === 'PUT')
-        return ok(
-          runtime.saveHostnameCrawlPolicy({
-            ...policy.parse(await readJson(request)),
-            hostname: decodeURIComponent(hostname)
-          })
-        )
     }
     ok({ error: '接口不存在' }, 404)
   } catch (error) {
