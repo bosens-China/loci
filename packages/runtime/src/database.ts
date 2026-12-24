@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { createSettingsDatabase, initializeSettings } from './settings-database.js'
 import {
   exportDatabaseBackup,
@@ -38,7 +38,7 @@ import { createDrizzleDatabase } from './drizzle-database.js'
 import { backupImportReceipts, documentSources } from './drizzle-schema.js'
 import { createCategoryDatabase, seedCategories } from './category-database.js'
 import { createLocalSourceMutationDatabase } from './local-source-mutation-database.js'
-import { migrateDatabase } from './database-values.js'
+import { migrateDatabase, migrateLegacyColumnsV25 } from './database-migrations.js'
 import { withImmediateTransaction, withTransaction } from './sqlite.js'
 
 export { LOCI_SCHEMA_VERSION } from './database-schema.js'
@@ -70,6 +70,7 @@ export function createDatabase(filename: string): LociDatabase {
           seedCategories(drizzle)
           initializeSettings(drizzle)
         }
+        migrateLegacyColumnsV25(database)
         if (database.prepare('PRAGMA foreign_key_check').get())
           throw new Error('迁移后存在无效的外键引用')
         database.exec(`PRAGMA user_version = ${LOCI_SCHEMA_VERSION}`)
@@ -127,8 +128,8 @@ export function createDatabase(filename: string): LociDatabase {
     getSource: (id) => readDocumentSource(drizzle, id),
     getLibrarySummary: (id) => readLibrarySummary(drizzle, id),
     listSources: (filters) => listDocumentSources(drizzle, filters),
-    updateResolvedSource: (id, firstUrl, mode, iconUrl, github, discovery) =>
-      updateResolvedSourceRecord(database, id, firstUrl, mode, iconUrl, github, discovery),
+    updateResolvedSource: (id, firstUrl, mode, iconUrl, github, discovery, title) =>
+      updateResolvedSourceRecord(database, id, firstUrl, mode, iconUrl, github, discovery, title),
     replaceSourceDocuments: (id, documents) =>
       withImmediateTransaction(database, () => {
         writeCrawlDocuments(database, id, { documents, deletedUrls: [], replaceAll: true })
@@ -143,7 +144,7 @@ export function createDatabase(filename: string): LociDatabase {
           githubBlockedLimitBytes: blocked.limitBytes,
           updatedAt: new Date().toISOString()
         })
-        .where(and(eq(documentSources.id, id), eq(documentSources.sourceType, 'local')))
+        .where(eq(documentSources.id, id))
         .run()
     },
     getSourceConfig: (id) => readSourceConfig(drizzle, id),

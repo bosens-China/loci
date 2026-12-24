@@ -1,14 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GithubBlockedState } from '@loci/core'
 import { getHostname, normalizeScopePath, normalizeUrl } from '@loci/core'
-import type {
-  DocumentSource,
-  LibraryFilters,
-  LibrarySummary,
-  ResolvedSourceDiscovery
+import {
+  cleanAutoSourceTitle,
+  type DocumentSource,
+  type LibraryFilters,
+  type LibrarySummary,
+  type ResolvedSourceDiscovery
 } from '@loci/shared'
 import { and, count, desc, eq, max, ne, sql } from 'drizzle-orm'
-import { toDocumentSource } from './database-values.js'
+import { parseIncludePathsColumn, toDocumentSource } from './database-values.js'
 import type { LociDrizzleDatabase } from './drizzle-database.js'
 import { documents, documentSources } from './drizzle-schema.js'
 
@@ -21,11 +22,11 @@ export interface SourceConfig {
   fetchMode: 'auto' | 'http' | 'browser'
   pageLimit: number
   scopePath: string
+  includePaths: string[] | null
   excludePathPattern: string | null
   httpConcurrency: number | null
   browserConcurrency: number | null
   kind: 'web' | 'github'
-  discoveryMode: 'site' | 'agent_review'
   githubArchiveLimitMb: number | null
   githubMarkdownLimitMb: number | null
   githubDefaultBranch: string | null
@@ -40,7 +41,6 @@ export function createWebSourceIdentity(hostname: string, scopePath: string): st
 export function readSourceConfig(database: LociDrizzleDatabase, id: string): SourceConfig {
   const source = database.select().from(documentSources).where(eq(documentSources.id, id)).get()
   if (!source) throw new Error('文档源不存在')
-  if (source.sourceType !== 'local') throw new Error('旧版本地快照为只读文档库')
   return {
     id: source.id,
     firstUrl: source.firstUrl,
@@ -48,12 +48,12 @@ export function readSourceConfig(database: LociDrizzleDatabase, id: string): Sou
     fetchMode: source.fetchMode,
     pageLimit: source.pageLimit,
     scopePath: source.scopePath,
+    includePaths: parseIncludePathsColumn(source.includePaths),
     excludePathPattern: source.excludePathPattern,
     httpConcurrency: source.httpConcurrency,
     browserConcurrency:
       source.browserConcurrency === null ? null : Number(source.browserConcurrency),
     kind: source.documentKind,
-    discoveryMode: source.discoveryMode,
     githubArchiveLimitMb: source.githubArchiveLimitMb,
     githubMarkdownLimitMb: source.githubMarkdownLimitMb,
     githubDefaultBranch: source.githubDefaultBranch,
@@ -80,8 +80,7 @@ export function assertLocalSourceIdentityAvailable(
 ): void {
   const conditions = [
     eq(documentSources.sourceIdentity, identity),
-    eq(documentSources.version, version),
-    eq(documentSources.sourceType, 'local')
+    eq(documentSources.version, version)
   ]
   if (excludedId) conditions.push(ne(documentSources.id, excludedId))
   const duplicate = database
@@ -101,7 +100,8 @@ export function assertLocalSourceIdentityAvailable(
 export function throwLocalHostnameConflict(error: unknown): never {
   if (
     error instanceof Error &&
-    (error.message.includes('document_sources_local_hostname') ||
+    (error.message.includes('document_sources_identity') ||
+      error.message.includes('document_sources_local_hostname') ||
       error.message.includes('document_sources_local_identity') ||
       error.message.includes('UNIQUE constraint failed: document_sources.source_identity') ||
       error.message.includes('UNIQUE constraint failed: document_sources.hostname'))
@@ -118,13 +118,26 @@ export function updateResolvedSourceRecord(
   mode: 'http' | 'browser',
   iconUrl: string | null,
   github?: { defaultBranch: string; revision: string },
-  discovery?: ResolvedSourceDiscovery
+  discovery?: ResolvedSourceDiscovery,
+  title?: string
 ): void {
   const url = normalizeUrl(firstUrl)
+  const trimmedTitle = title ? cleanAutoSourceTitle(title) : ''
+  let nextName: string | null = null
+  if (trimmedTitle) {
+    const existing = database
+      .prepare('SELECT auto_name FROM document_sources WHERE id = ?')
+      .get(id) as unknown as { auto_name: number } | undefined
+    if (existing?.auto_name === 1) {
+      nextName = trimmedTitle.slice(0, 100)
+    }
+  }
   database
     .prepare(
       `UPDATE document_sources
        SET first_url = ?, hostname = ?, fetch_mode = ?, icon_url = COALESCE(?, icon_url),
+           name = COALESCE(?, name),
+           auto_name = CASE WHEN ? IS NOT NULL THEN 0 ELSE auto_name END,
            resolved_discovery = COALESCE(?, resolved_discovery),
             source_identity = CASE WHEN document_kind = 'web' THEN ? || '|' || scope_path ELSE source_identity END,
            github_default_branch = COALESCE(?, github_default_branch),
@@ -140,6 +153,8 @@ export function updateResolvedSourceRecord(
       getHostname(url),
       mode,
       iconUrl,
+      nextName,
+      nextName,
       discovery ?? null,
       getHostname(url),
       github?.defaultBranch ?? null,
@@ -160,13 +175,7 @@ export function findLocalSourceId(
   const row = database
     .select({ id: documentSources.id })
     .from(documentSources)
-    .where(
-      and(
-        eq(documentSources.sourceIdentity, identity),
-        eq(documentSources.version, version),
-        eq(documentSources.sourceType, 'local')
-      )
-    )
+    .where(and(eq(documentSources.sourceIdentity, identity), eq(documentSources.version, version)))
     .get()
   return row?.id
 }
@@ -180,6 +189,7 @@ const sourceSelection = {
   fetch_mode: documentSources.fetchMode,
   page_limit: documentSources.pageLimit,
   scope_path: documentSources.scopePath,
+  include_paths: documentSources.includePaths,
   exclude_path_pattern: documentSources.excludePathPattern,
   http_concurrency: documentSources.httpConcurrency,
   browser_concurrency: documentSources.browserConcurrency,
@@ -188,7 +198,6 @@ const sourceSelection = {
   content_size: sql<number>`coalesce(sum(length(cast(${documents.markdown} as blob))), 0)`.mapWith(
     Number
   ),
-  source_type: documentSources.sourceType,
   updated_at: documentSources.updatedAt,
   last_crawled_at: max(documents.crawledAt),
   document_kind: documentSources.documentKind,

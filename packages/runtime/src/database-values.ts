@@ -1,9 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
 import {
   APP_SETTINGS_LIMITS,
-  DEFAULT_APP_SETTINGS,
-  DEFAULT_LIBRARY_CATEGORY,
-  DEFAULT_LIBRARY_VERSION,
   isValidBatchIntervalSeconds,
   isValidBatchIntervalRange,
   type AppSettings,
@@ -19,8 +15,13 @@ import {
   normalizeExcludePathPattern,
   normalizeScopePath
 } from '@loci/core'
-import { CATEGORY_COLUMN, VERSION_COLUMN } from './database-schema.js'
-import { addColumn, hasColumn } from './sqlite.js'
+import { normalizeIncludePaths } from '@loci/shared'
+import { parseIncludePathsColumn } from './database-values-utils.js'
+export {
+  parseIncludePathsColumn,
+  toFtsExpression,
+  toSearchTokens
+} from './database-values-utils.js'
 
 export interface SourceRow {
   id: string
@@ -31,6 +32,7 @@ export interface SourceRow {
   fetch_mode: 'auto' | 'http' | 'browser'
   page_limit: number
   scope_path: string
+  include_paths?: string | string[] | null
   exclude_path_pattern: string | null
   http_concurrency: number | null
   browser_concurrency: number | null
@@ -38,7 +40,6 @@ export interface SourceRow {
   page_count: number
   content_size: number
   updated_at: string
-  source_type: 'local' | 'cloud'
   last_crawled_at: string | null
   document_kind: 'web' | 'github'
   github_archive_limit_mb: number | null
@@ -106,6 +107,7 @@ export function validateSourceInput(input: CreateSourceInput): void {
   if (!['auto', 'http', 'browser'].includes(input.mode)) throw new Error('不支持的抓取方式')
   if (input.kind && !['web', 'github'].includes(input.kind)) throw new Error('不支持的文档来源类型')
   normalizeScopePath(input.scopePath ?? DOCUMENT_SOURCE_DEFAULTS.scopePath)
+  normalizeIncludePaths(input.includePaths)
   normalizeExcludePathPattern(input.excludePathPattern)
   if (input.httpConcurrency !== null) validateConcurrency(input.httpConcurrency, '文档源 HTTP 并发')
   if (input.browserConcurrency !== null) {
@@ -138,12 +140,12 @@ export function toDocumentSource(row: SourceRow): DocumentSource {
     contentSize: Number(row.content_size),
     pageLimit: Number(row.page_limit),
     scopePath: row.scope_path,
+    includePaths: parseIncludePathsColumn(row.include_paths),
     excludePathPattern: row.exclude_path_pattern ?? null,
     updatedAt:
       row.last_crawled_at && row.last_crawled_at > row.updated_at
         ? row.last_crawled_at
         : row.updated_at,
-    readOnly: row.source_type !== 'local',
     lastUpdated: row.last_crawled_at ? formatDate(row.last_crawled_at) : '尚未更新',
     httpConcurrency: row.http_concurrency === null ? null : Number(row.http_concurrency),
     browserConcurrency: row.browser_concurrency === null ? null : Number(row.browser_concurrency),
@@ -180,179 +182,6 @@ export function toDocumentRecord(row: DocumentRow): DocumentRecord {
   return { ...toDocumentSummary(row), content: row.markdown }
 }
 
-export function migrateDatabase(database: DatabaseSync, previousVersion = 0): void {
-  if (previousVersion < 12 && hasColumn(database, 'app_settings', 'mcp_port')) {
-    database.exec('ALTER TABLE app_settings DROP COLUMN mcp_port')
-  }
-  addColumn(
-    database,
-    'document_sources',
-    'category',
-    'TEXT REFERENCES categories(name) ON DELETE SET NULL'
-  )
-  addColumn(database, 'document_sources', 'version', 'TEXT')
-  addColumn(database, 'document_sources', 'icon_url', 'TEXT')
-  addColumn(
-    database,
-    'document_sources',
-    'scope_path',
-    `TEXT NOT NULL DEFAULT '${DOCUMENT_SOURCE_DEFAULTS.scopePath}'`
-  )
-  addColumn(database, 'document_sources', 'exclude_path_pattern', 'TEXT')
-  const hasLegacyConcurrency = hasColumn(database, 'document_sources', 'concurrency')
-  if (
-    addColumn(database, 'document_sources', 'http_concurrency', 'INTEGER') &&
-    hasLegacyConcurrency
-  ) {
-    database.exec('UPDATE document_sources SET http_concurrency = concurrency')
-  }
-  if (
-    addColumn(database, 'document_sources', 'browser_concurrency', 'INTEGER') &&
-    hasLegacyConcurrency
-  ) {
-    database.exec('UPDATE document_sources SET browser_concurrency = concurrency')
-  }
-  addColumn(
-    database,
-    'app_settings',
-    'http_concurrency',
-    `INTEGER NOT NULL DEFAULT ${DEFAULT_APP_SETTINGS.httpConcurrency}`
-  )
-  addColumn(
-    database,
-    'app_settings',
-    'browser_concurrency',
-    `INTEGER NOT NULL DEFAULT ${DEFAULT_APP_SETTINGS.browserConcurrency}`
-  )
-  const addedCrawlDefaults = addColumn(
-    database,
-    'app_settings',
-    'max_retries',
-    `INTEGER NOT NULL DEFAULT ${DEFAULT_APP_SETTINGS.maxRetries}`
-  )
-  addColumn(
-    database,
-    'app_settings',
-    'batch_interval_seconds',
-    `INTEGER NOT NULL DEFAULT ${APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}`
-  )
-  addColumn(
-    database,
-    'app_settings',
-    'batch_interval_max_seconds',
-    `INTEGER NOT NULL DEFAULT ${APP_SETTINGS_LIMITS.batchIntervalSeconds.disabled}`
-  )
-  if (addedCrawlDefaults) {
-    database.exec(
-      `UPDATE app_settings SET browser_concurrency = ${DEFAULT_APP_SETTINGS.browserConcurrency} WHERE browser_concurrency = 2`
-    )
-  }
-  addColumn(
-    database,
-    'document_sources',
-    'source_type',
-    "TEXT NOT NULL DEFAULT 'local' CHECK (source_type IN ('local', 'cloud'))"
-  )
-  addColumn(database, 'document_sources', 'cloud_server_url', 'TEXT')
-  addColumn(database, 'document_sources', 'cloud_library_id', 'TEXT')
-  addColumn(database, 'document_sources', 'cloud_revision', 'TEXT')
-  addColumn(
-    database,
-    'document_sources',
-    'cloud_auto_sync',
-    'INTEGER NOT NULL DEFAULT 0 CHECK (cloud_auto_sync IN (0, 1))'
-  )
-  addColumn(
-    database,
-    'document_sources',
-    'document_kind',
-    "TEXT NOT NULL DEFAULT 'web' CHECK (document_kind IN ('web', 'github'))"
-  )
-  addColumn(database, 'document_sources', 'source_identity', 'TEXT')
-  addColumn(database, 'document_sources', 'github_archive_limit_mb', 'INTEGER')
-  addColumn(database, 'document_sources', 'github_markdown_limit_mb', 'INTEGER')
-  addColumn(database, 'document_sources', 'github_default_branch', 'TEXT')
-  addColumn(database, 'document_sources', 'github_revision', 'TEXT')
-  addColumn(database, 'document_sources', 'github_blocked_revision', 'TEXT')
-  addColumn(database, 'document_sources', 'github_blocked_limit_kind', 'TEXT')
-  addColumn(database, 'document_sources', 'github_blocked_limit_bytes', 'INTEGER')
-  addColumn(
-    database,
-    'document_sources',
-    'discovery_mode',
-    "TEXT NOT NULL DEFAULT 'site' CHECK (discovery_mode IN ('site', 'agent_review'))"
-  )
-  addColumn(
-    database,
-    'document_sources',
-    'resolved_discovery',
-    "TEXT CHECK (resolved_discovery IS NULL OR resolved_discovery IN ('github', 'llms', 'openapi', 'pages'))"
-  )
-  addColumn(database, 'document_sources', 'review_goal', 'TEXT')
-  addColumn(database, 'documents', 'relative_path', 'TEXT')
-  addColumn(database, 'documents', 'manual', 'INTEGER NOT NULL DEFAULT 0 CHECK (manual IN (0, 1))')
-  addColumn(
-    database,
-    'app_settings',
-    'github_archive_limit_mb',
-    `INTEGER NOT NULL DEFAULT ${DEFAULT_APP_SETTINGS.githubArchiveLimitMb}`
-  )
-  addColumn(
-    database,
-    'app_settings',
-    'github_markdown_limit_mb',
-    `INTEGER NOT NULL DEFAULT ${DEFAULT_APP_SETTINGS.githubMarkdownLimitMb}`
-  )
-  database.exec(
-    `UPDATE document_sources SET source_identity = hostname
-     WHERE source_type = 'local' AND source_identity IS NULL`
-  )
-  if (previousVersion < 7) {
-    database.exec(
-      `UPDATE document_sources SET source_identity = hostname || '|' || scope_path
-       WHERE source_type = 'local' AND document_kind = 'web'`
-    )
-  }
-  database.exec(
-    `CREATE UNIQUE INDEX IF NOT EXISTS document_sources_cloud_origin
-     ON document_sources(cloud_server_url, cloud_library_id)
-     WHERE source_type = 'cloud'`
-  )
-  database.exec('DROP INDEX IF EXISTS document_sources_local_hostname')
-  database.exec('DROP INDEX IF EXISTS document_sources_local_identity')
-  // SQLite 更换列约束时保留原表与所有依赖其 ID 的旧版附加表。
-  if (
-    !database
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('document_sources') WHERE name='category' AND [notnull]=1"
-      )
-      .get()
-  ) {
-    database.exec(`ALTER TABLE document_sources RENAME COLUMN category TO old_category;
-      ALTER TABLE document_sources RENAME COLUMN version TO old_version;
-      ALTER TABLE document_sources ADD COLUMN category ${CATEGORY_COLUMN};
-      ALTER TABLE document_sources ADD COLUMN version ${VERSION_COLUMN};`)
-    database
-      .prepare(
-        `UPDATE document_sources SET category=CASE WHEN old_category IS NULL OR trim(old_category) = '' THEN ? ELSE old_category END, version=coalesce(nullif(trim(old_version), ''), ?)`
-      )
-      .run(DEFAULT_LIBRARY_CATEGORY, DEFAULT_LIBRARY_VERSION)
-    database.exec(
-      'ALTER TABLE document_sources DROP COLUMN old_category; ALTER TABLE document_sources DROP COLUMN old_version'
-    )
-  }
-  database.exec(
-    `CREATE UNIQUE INDEX document_sources_local_identity
-     ON document_sources(source_identity, version)
-     WHERE source_type = 'local'`
-  )
-  database.exec(
-    `CREATE UNIQUE INDEX IF NOT EXISTS documents_relative_path
-     ON documents(source_id, relative_path)
-     WHERE relative_path IS NOT NULL`
-  )
-}
-
 function validateConcurrency(value: number, label: string): void {
   if (
     !Number.isInteger(value) ||
@@ -375,22 +204,4 @@ function validateMegabytes(value: number, label: string): void {
       `${label}必须是 ${APP_SETTINGS_LIMITS.githubSizeMb.min} 到 ${APP_SETTINGS_LIMITS.githubSizeMb.max} 之间的整数 MB`
     )
   }
-}
-
-export function toSearchTokens(query: string): string[] {
-  return [
-    ...new Set(
-      query
-        .normalize('NFKC')
-        .trim()
-        .split(/[^\p{L}\p{N}_-]+/u)
-        .filter((token) => /[\p{L}\p{N}]/u.test(token))
-    )
-  ]
-}
-
-export function toFtsExpression(query: string, operator: 'AND' | 'OR' = 'AND'): string {
-  return toSearchTokens(query)
-    .map((token) => `"${token.replaceAll('"', '""')}"`)
-    .join(` ${operator} `)
 }

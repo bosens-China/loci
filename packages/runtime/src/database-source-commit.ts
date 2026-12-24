@@ -13,7 +13,10 @@ import { withImmediateTransaction } from './sqlite.js'
 export function writeCrawlDocuments(
   database: DatabaseSync,
   id: string,
-  commit: Pick<SourceCrawlCommit, 'documents' | 'deletedUrls' | 'replaceAll'>
+  commit: Pick<
+    SourceCrawlCommit,
+    'documents' | 'deletedUrls' | 'replaceAll' | 'preserveExistingOpenApi'
+  >
 ): void {
   const db = createDrizzleDatabase(database)
   const manual = db
@@ -54,11 +57,13 @@ export function writeCrawlDocuments(
       if (doc.relativePath) releaseConflictingPath.run(id, doc.relativePath, doc.url)
     }
   } else {
-    const staleOpenApiRows = database
-      .prepare(
-        "SELECT url FROM documents WHERE source_id = ? AND manual = 0 AND url LIKE '%#loci-openapi=%'"
-      )
-      .all(id) as unknown as Array<{ url: string }>
+    const staleOpenApiRows = commit.preserveExistingOpenApi
+      ? []
+      : (database
+          .prepare(
+            "SELECT url FROM documents WHERE source_id = ? AND manual = 0 AND url LIKE '%#loci-openapi=%'"
+          )
+          .all(id) as unknown as Array<{ url: string }>)
     const urlsToDelete = new Set([...commit.deletedUrls, ...staleOpenApiRows.map((row) => row.url)])
     for (const url of urlsToDelete) {
       if (!manualUrls.has(url)) deleteStoredDocument(database, id, url)
@@ -89,7 +94,8 @@ export function commitSourceCrawl(
         commit.resolution.mode,
         commit.resolution.iconUrl,
         commit.resolution.github,
-        commit.resolution.discovery
+        commit.resolution.discovery,
+        commit.resolution.title
       )
       if (
         commit.run &&

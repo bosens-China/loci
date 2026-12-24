@@ -5,8 +5,7 @@ import {
   GithubLimitError,
   type ExplicitPageResult,
   type CrawlNode,
-  type CrawlProgress,
-  type SourceCrawlResult
+  type CrawlProgress
 } from '@loci/core'
 import type { CrawlRunState } from '@loci/shared'
 import { LocalBrowserCrawler, type BrowserInstallPrompt } from './browser-crawler.js'
@@ -15,7 +14,6 @@ import type { LociDatabase } from './database.js'
 import type { StoredDocument } from './document-content-database.js'
 import { waitForCrawlLockRelease, waitForExternalCrawl } from './external-crawl.js'
 import {
-  explicitPageProgress,
   mergeCrawlProgress,
   mergeExplicitPageProgress,
   partitionExplicitTargets,
@@ -163,78 +161,63 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
         const nonTargetStoredUrls = database
           .listDocumentUrls(sourceId, false)
           .filter((url) => !targets.has(url))
-        const reviewed = source.discoveryMode === 'agent_review'
-        const result = reviewed
-          ? await refreshStoredReviewPages(
-              {
-                database,
-                browser,
-                source,
-                urls: nonTargetStoredUrls,
-                signal,
-                onBrowserMissing,
-                onProgress: reportProgress
-              },
-              documents,
-              deletedUrls
-            )
-          : await crawlSource({
-              kind: source.kind,
-              firstUrl: source.firstUrl,
-              firstNodeId: source.firstUrl,
-              hostname: source.hostname,
-              scopePath: source.scopePath,
-              excludePathPattern: source.excludePathPattern,
-              pageLimit: source.pageLimit,
-              initialUrls: nonTargetStoredUrls,
-              fetchMode: source.fetchMode,
-              httpConcurrency,
-              browserConcurrency,
-              maxRetries: settings.maxRetries,
-              githubArchiveLimitBytes:
-                (source.githubArchiveLimitMb ?? settings.githubArchiveLimitMb) * 1024 * 1024,
-              githubMarkdownLimitBytes:
-                (source.githubMarkdownLimitMb ?? settings.githubMarkdownLimitMb) * 1024 * 1024,
-              githubPreviousRevision: source.githubRevision,
-              githubBlocked: source.githubBlocked,
-              signal,
-              waitIfPaused: () => batchGate?.() ?? Promise.resolve(),
-              onResolved: (resolution) => {
-                batchGate = createBatchIntervalController({
-                  batchSize:
-                    resolution.fetchMode === 'browser' ? browserConcurrency : httpConcurrency,
-                  ...interval,
-                  signal
-                })
-              },
-              crawler: { fetchPage: (url, request) => browser.fetchPage(url, request) },
-              beforeBrowserCrawl: () =>
-                prepareBrowserForCrawl({
-                  browser,
-                  url: source.firstUrl,
-                  progress: () => states.get(sourceId)?.progress ?? initialProgress,
-                  reportProgress,
-                  onBrowserMissing,
-                  signal
-                }),
-              onDocument: (document) => {
-                documents.push({ ...document, sourceId })
-              },
-              onSnapshot: (snapshot) => {
-                replaceAll = true
-                for (const document of snapshot) documents.push({ ...document, sourceId })
-              },
-              onError: ({ url, missing }) => {
-                if (missing) {
-                  deletedUrls.push(url)
-                  notFoundUrls.add(url)
-                }
-              },
-              onDuplicate: ({ url }) => {
-                deletedUrls.push(url)
-              },
-              onProgress: reportProgress
+        const result = await crawlSource({
+          kind: source.kind,
+          firstUrl: source.firstUrl,
+          firstNodeId: source.firstUrl,
+          hostname: source.hostname,
+          scopePath: source.scopePath,
+          includePaths: source.includePaths,
+          excludePathPattern: source.excludePathPattern,
+          pageLimit: source.pageLimit,
+          initialUrls: nonTargetStoredUrls,
+          fetchMode: source.fetchMode,
+          httpConcurrency,
+          browserConcurrency,
+          maxRetries: settings.maxRetries,
+          githubArchiveLimitBytes:
+            (source.githubArchiveLimitMb ?? settings.githubArchiveLimitMb) * 1024 * 1024,
+          githubMarkdownLimitBytes:
+            (source.githubMarkdownLimitMb ?? settings.githubMarkdownLimitMb) * 1024 * 1024,
+          githubPreviousRevision: source.githubRevision,
+          githubBlocked: source.githubBlocked,
+          signal,
+          waitIfPaused: () => batchGate?.() ?? Promise.resolve(),
+          onResolved: (resolution) => {
+            batchGate = createBatchIntervalController({
+              batchSize: resolution.fetchMode === 'browser' ? browserConcurrency : httpConcurrency,
+              ...interval,
+              signal
             })
+          },
+          crawler: { fetchPage: (url, request) => browser.fetchPage(url, request) },
+          beforeBrowserCrawl: () =>
+            prepareBrowserForCrawl({
+              browser,
+              url: source.firstUrl,
+              progress: () => states.get(sourceId)?.progress ?? initialProgress,
+              reportProgress,
+              onBrowserMissing,
+              signal
+            }),
+          onDocument: (document) => {
+            documents.push({ ...document, sourceId })
+          },
+          onSnapshot: (snapshot) => {
+            replaceAll = true
+            for (const document of snapshot) documents.push({ ...document, sourceId })
+          },
+          onError: ({ url, missing }) => {
+            if (missing) {
+              deletedUrls.push(url)
+              notFoundUrls.add(url)
+            }
+          },
+          onDuplicate: ({ url }) => {
+            deletedUrls.push(url)
+          },
+          onProgress: reportProgress
+        })
 
         const rejected: ExplicitPageResult[] = []
         if (additionalUrls?.length) {
@@ -268,10 +251,7 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
               browser,
               source,
               urls: remainingTargetUrls,
-              fetchMode:
-                reviewed && !result.progress.queued
-                  ? source.fetchMode
-                  : result.resolution.fetchMode,
+              fetchMode: result.resolution.fetchMode,
               signal,
               onBrowserMissing,
               onProgress: (progress) =>
@@ -285,16 +265,18 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
           ...rejected
         ])
         if (
-          !reviewed &&
           progress.succeeded === 0 &&
           (progress.failed > 0 || result.resolution.discovery !== 'github')
         ) {
           updateState(states, sourceId, progress, null, true)
           const reason = progress.failures?.[0]?.message
+          const hasFilter = Boolean(source.includePaths?.length || source.scopePath !== '/')
           const message =
             progress.failed > 0
               ? `抓取失败：${progress.failed} 个页面均未成功${reason ? `（首个错误：${reason}）` : ''}`
-              : '抓取失败：未发现任何可收录的文档页面'
+              : hasFilter
+                ? `抓取失败：当前白名单或收录范围未匹配任何条目，请先运行 loci inspect ${source.firstUrl} --json（或 --items）核对可用路径与 Tag`
+                : '抓取失败：未发现任何可收录的文档页面'
           throw new Error(message)
         }
         signal?.throwIfAborted()
@@ -306,13 +288,10 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
           explicitPages: allExplicitPages.length ? allExplicitPages : undefined,
           resolution: {
             firstUrl: result.resolution.firstUrl,
-            mode: reviewed
-              ? (explicit?.fetchMode ?? result.resolution.fetchMode)
-              : result.resolution.fetchMode,
-            iconUrl: reviewed
-              ? (result.resolution.iconUrl ?? explicit?.iconUrl ?? null)
-              : result.resolution.iconUrl,
+            mode: result.resolution.fetchMode,
+            iconUrl: result.resolution.iconUrl,
             discovery: result.resolution.discovery,
+            title: result.resolution.title,
             github: result.resolution.github
           }
         })
@@ -345,29 +324,6 @@ export function createLocalSourceCrawlRunner(context: CrawlRunnerContext): RunLo
   }
 
   return run
-}
-
-/** 旧审查库沿用本地的收录决定，普通更新只取已保存的页面。 */
-async function refreshStoredReviewPages(
-  options: Parameters<typeof fetchSourceExplicitPages>[0],
-  documents: StoredDocument[],
-  deletedUrls: string[]
-): Promise<SourceCrawlResult> {
-  const result = options.urls.length ? await fetchSourceExplicitPages(options) : undefined
-  for (const item of result?.items ?? []) {
-    if (item.document) documents.push({ ...item.document, sourceId: options.source.id })
-    if (item.status === 'missing') deletedUrls.push(item.url)
-  }
-  return {
-    progress: explicitPageProgress(result?.items ?? []),
-    resolution: {
-      firstUrl: options.source.firstUrl,
-      hostname: options.source.hostname,
-      discovery: 'pages',
-      fetchMode: result?.fetchMode ?? (options.source.fetchMode === 'browser' ? 'browser' : 'http'),
-      iconUrl: result?.iconUrl ?? null
-    }
-  }
 }
 
 function updateState(

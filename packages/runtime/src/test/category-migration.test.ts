@@ -70,14 +70,17 @@ it('v21 的空分类、空版本回填并保留原库正文与索引，数据库
     })
     original.close()
     const sqlite = new DatabaseSync(file)
-    sqlite.exec(`DROP INDEX document_sources_local_identity;
-      ALTER TABLE document_sources DROP COLUMN category; ALTER TABLE document_sources DROP COLUMN version;
-      ALTER TABLE document_sources ADD COLUMN category TEXT REFERENCES categories(name) ON DELETE SET NULL;
-      ALTER TABLE document_sources ADD COLUMN version TEXT;
-      UPDATE document_sources SET version='  '; DELETE FROM categories WHERE name='未分类';
-      CREATE UNIQUE INDEX document_sources_local_identity ON document_sources(source_identity) WHERE source_type='local';
-      PRAGMA user_version = 21`)
-    sqlite.close()
+    try {
+      sqlite.exec(`DROP INDEX document_sources_identity;
+        ALTER TABLE document_sources DROP COLUMN category; ALTER TABLE document_sources DROP COLUMN version;
+        ALTER TABLE document_sources ADD COLUMN category TEXT REFERENCES categories(name) ON DELETE SET NULL;
+        ALTER TABLE document_sources ADD COLUMN version TEXT;
+        UPDATE document_sources SET version='  '; DELETE FROM categories WHERE name='未分类';
+        CREATE UNIQUE INDEX document_sources_identity ON document_sources(source_identity);
+        PRAGMA user_version = 21`)
+    } finally {
+      sqlite.close()
+    }
     const db = createDatabase(file)
     try {
       expect(db.getSource(source.id)).toMatchObject({ category: '未分类', version: 'latest' })
@@ -118,10 +121,13 @@ it('从 v20 升级时保留原库并有序预置分类，重启尊重用户删�
     })
     old.close()
     const sqlite = new DatabaseSync(file)
-    sqlite.exec(
-      'DROP INDEX document_sources_local_identity; ALTER TABLE document_sources DROP COLUMN category; ALTER TABLE document_sources DROP COLUMN version; DROP TABLE categories; PRAGMA user_version = 20'
-    )
-    sqlite.close()
+    try {
+      sqlite.exec(
+        'DROP INDEX document_sources_identity; ALTER TABLE document_sources DROP COLUMN category; ALTER TABLE document_sources DROP COLUMN version; DROP TABLE categories; PRAGMA user_version = 20'
+      )
+    } finally {
+      sqlite.close()
+    }
     const db = createDatabase(file)
     try {
       expect(db.schemaVersion).toBe(LOCI_SCHEMA_VERSION)

@@ -82,12 +82,12 @@ describe('database lifecycle', () => {
       original.close()
       const old = new DatabaseSync(filename)
       old.exec(
-        'ALTER TABLE documents DROP COLUMN manual; PRAGMA user_version = 19; CREATE TABLE url_review_runs (id TEXT PRIMARY KEY, source_id TEXT REFERENCES document_sources(id) ON DELETE CASCADE)'
+        "ALTER TABLE documents DROP COLUMN manual; ALTER TABLE document_sources ADD COLUMN discovery_mode TEXT NOT NULL DEFAULT 'site'; ALTER TABLE document_sources ADD COLUMN review_goal TEXT; ALTER TABLE document_sources ADD COLUMN schedule TEXT; ALTER TABLE document_sources ADD COLUMN source_type TEXT NOT NULL DEFAULT 'local'; PRAGMA user_version = 19; CREATE TABLE url_review_runs (id TEXT PRIMARY KEY, source_id TEXT REFERENCES document_sources(id) ON DELETE CASCADE)"
       )
       old.prepare('INSERT INTO url_review_runs VALUES (?,?)').run('review', source.id)
       old
         .prepare(
-          "UPDATE document_sources SET discovery_mode='agent_review', review_goal='Legacy goal', schedule='0 1 * * *' WHERE id=?"
+          "UPDATE document_sources SET discovery_mode='agent_review', review_goal='Legacy goal', schedule='0 1 * * *', source_type='cloud' WHERE id=?"
         )
         .run(source.id)
       old.close()
@@ -96,10 +96,9 @@ describe('database lifecycle', () => {
         expect(migrated.getDocument(id)?.content).toBe('retained content')
         expect(migrated.searchDocumentSummaries('retained', source.id)[0]?.id).toBe(id)
         expect(migrated.exportBackup().data.documents[0]).toMatchObject({ id, manual: 0 })
-        expect(migrated.exportBackup().data.sources[0]).toMatchObject({
-          discovery_mode: 'agent_review',
-          review_goal: 'Legacy goal'
-        })
+        expect(migrated.getSource(source.id).id).toBe(source.id)
+        expect('discovery_mode' in migrated.exportBackup().data.sources[0]!).toBe(false)
+        expect('source_type' in migrated.exportBackup().data.sources[0]!).toBe(false)
       } finally {
         migrated.close()
       }
@@ -249,6 +248,90 @@ describe('database lifecycle', () => {
       ).toBe(root.id)
     } finally {
       migrated.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('v25 迁移对同源同版本本地库与旧云端库通过 version 消歧，后续改名与刷新均不冲突且保留正文', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'loci-v25-collision-'))
+    const filename = join(directory, 'collision.sqlite')
+    try {
+      const initial = createDatabase(filename)
+      const local = initial.createSource({
+        name: 'React Local',
+        url: 'https://react.dev/',
+        mode: 'http',
+        pageLimit: 100,
+        scopePath: '/',
+        httpConcurrency: null,
+        browserConcurrency: null
+      })
+      initial.saveDocument({
+        sourceId: local.id,
+        url: 'https://react.dev/local',
+        title: 'Local',
+        markdown: 'local body',
+        language: 'en',
+        fetchMode: 'http',
+        crawledAt: '2026-01-01T00:00:00.000Z'
+      })
+      initial.close()
+
+      const raw = new DatabaseSync(filename)
+      try {
+        raw.exec(`
+          DROP INDEX document_sources_identity;
+          ALTER TABLE document_sources ADD COLUMN source_type TEXT NOT NULL DEFAULT 'local';
+          ALTER TABLE document_sources ADD COLUMN cloud_server_url TEXT;
+          ALTER TABLE document_sources ADD COLUMN cloud_library_id TEXT;
+          INSERT INTO document_sources (
+            id, name, auto_name, category, version, first_url, hostname, fetch_mode, page_limit,
+            scope_path, document_kind, source_identity, source_type, cloud_server_url, cloud_library_id,
+            created_at, updated_at
+          ) VALUES (
+            'cloud-12345678', 'React Cloud', 0, '未分类', 'latest', 'https://react.dev/', 'react.dev',
+            'http', 100, '/', 'web', NULL, 'cloud', 'https://archive.test', 'lib-1',
+            '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z'
+          );
+          INSERT INTO documents (id, source_id, title, url, crawled_at, markdown, language, fetch_mode, manual)
+          VALUES ('doc-cloud', 'cloud-12345678', 'Cloud', 'https://react.dev/cloud', '2026-01-02T00:00:00.000Z', 'cloud body', 'en', 'http', 0);
+          PRAGMA user_version = 24;
+        `)
+      } finally {
+        raw.close()
+      }
+
+      const migrated = createDatabase(filename)
+      try {
+        expect(migrated.getDocument('doc-cloud')?.content).toBe('cloud body')
+        const cloud = migrated.getSource('cloud-12345678')
+        expect(cloud.version).toBe('latest-cloud-12')
+        const renamed = migrated.updateSource('cloud-12345678', {
+          name: 'React Cloud Renamed',
+          url: cloud.url,
+          mode: cloud.mode,
+          pageLimit: cloud.pageLimit,
+          scopePath: cloud.scopePath,
+          httpConcurrency: cloud.httpConcurrency,
+          browserConcurrency: cloud.browserConcurrency,
+          version: cloud.version
+        })
+        expect(renamed.name).toBe('React Cloud Renamed')
+        migrated.updateResolvedSource(
+          'cloud-12345678',
+          cloud.url,
+          'http',
+          null,
+          undefined,
+          'pages',
+          'React Cloud Refreshed'
+        )
+        expect(migrated.getDocument('doc-cloud')?.content).toBe('cloud body')
+        expect(migrated.getSource(local.id).version).toBe('latest')
+      } finally {
+        migrated.close()
+      }
+    } finally {
       rmSync(directory, { recursive: true, force: true })
     }
   })

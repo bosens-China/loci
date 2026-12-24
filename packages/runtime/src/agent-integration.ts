@@ -18,7 +18,6 @@ import {
   type AgentIntegrationState,
   type AgentIntegrationStatus
 } from '@loci/shared'
-import { cleanupLegacyAgentArtifacts, inspectLegacyAgentArtifacts } from './agent-legacy-cleanup.js'
 import { isInstalledPluginOutdated } from './agent-plugin-check.js'
 import { RuntimeLockedError, acquireRuntimeLock, type RuntimeLock } from './runtime-lock.js'
 
@@ -125,22 +124,17 @@ export class AgentIntegrationService {
     })
     const found = installed?.found ?? false
     const paths = installed?.paths ?? []
-    const legacy = inspectLegacyAgentArtifacts(client, home)
-    const legacyPaths = legacy.paths
-    const legacyPending = legacyPaths.length > 0
     const outdated = found
       ? await isInstalledPluginOutdated(client, PLUGIN_NAME, home, artifacts, installed!)
       : false
-    const warnings = dedupe([...(installed?.warnings ?? []), ...legacy.warnings])
+    const warnings = dedupe(installed?.warnings ?? [])
     const { status, message } = deriveStatus({
       client,
       label,
       detected,
       cliAvailable,
       found,
-      outdated,
-      legacyPending,
-      legacyWarnings: legacy.warnings
+      outdated
     })
     return {
       client,
@@ -149,8 +143,6 @@ export class AgentIntegrationService {
       ...(cliAvailable !== undefined ? { cliAvailable } : {}),
       status,
       paths,
-      legacyPending,
-      legacyPaths,
       warnings,
       message
     }
@@ -165,7 +157,6 @@ export class AgentIntegrationService {
       )
     }
     const before = await this.inspectClient(client, artifacts)
-    const legacy = cleanupLegacyAgentArtifacts(client, home)
     const installed = await installFromBuildManifest({
       buildDir: artifacts.buildDir,
       manifest: artifacts.manifest,
@@ -176,18 +167,15 @@ export class AgentIntegrationService {
     })
     if (installed.failures?.length) throw new Error(installed.failures[0]!.message)
     const status = await this.inspectClient(client, artifacts)
-    if (installed.cleanupPending) status.cleanupPending = true
     const installWarnings = installed.results.flatMap((item) => item.warnings)
     const changed =
-      legacy.cleaned.length > 0 ||
       before.status !== 'installed' ||
       installed.results.some((item) => item.method === 'package' && item.filesWritten > 0)
     return {
       action: 'setup',
       changed,
       status,
-      legacyCleaned: legacy.cleaned,
-      warnings: dedupe([...legacy.warnings, ...installWarnings, ...status.warnings])
+      warnings: dedupe([...installWarnings, ...status.warnings])
     }
   }
 
@@ -207,15 +195,12 @@ export class AgentIntegrationService {
         (item) => item.found && (item.removedItems.length > 0 || item.paths.length > 0)
       )
     }
-    const legacy = cleanupLegacyAgentArtifacts(client, home)
-    warnings.push(...legacy.warnings)
     const artifacts = await loadBuildArtifacts(this.options.pluginBuildDir)
     const status = await this.inspectClient(client, artifacts)
     return {
       action: 'remove',
-      changed: uninstalled || legacy.cleaned.length > 0,
+      changed: uninstalled,
       status,
-      legacyCleaned: legacy.cleaned,
       warnings: dedupe([...warnings, ...status.warnings])
     }
   }
@@ -238,14 +223,10 @@ function deriveStatus(input: {
   cliAvailable?: boolean
   found: boolean
   outdated: boolean
-  legacyPending: boolean
-  legacyWarnings: string[]
 }): { status: AgentIntegrationState; message: string | null } {
-  const { client, label, detected, cliAvailable, found, outdated, legacyPending, legacyWarnings } =
-    input
-  if (legacyWarnings.length > 0) return { status: 'attention', message: legacyWarnings[0]! }
+  const { client, label, detected, cliAvailable, found, outdated } = input
   if (cliAvailable === false) {
-    if (!found && !legacyPending) {
+    if (!found) {
       return {
         status: 'unavailable',
         message: detected
@@ -255,18 +236,10 @@ function deriveStatus(input: {
     }
     return {
       status: 'attention',
-      message: found
-        ? `已检测到插件，但未找到 ${client} 命令行程序，无法自动更新或卸载。`
-        : `检测到旧版 Loci 配置，但未找到 ${client} 命令行程序，可先移除旧配置或安装 CLI 后接入。`
+      message: `已检测到插件，但未找到 ${client} 命令行程序，无法自动更新或卸载。`
     }
   }
   if (found) {
-    if (legacyPending) {
-      return {
-        status: 'attention',
-        message: '检测到旧版 Loci 规则或 Skill，重新接入将自动清理并同步最新版。'
-      }
-    }
     if (outdated) {
       return {
         status: 'outdated',
@@ -274,12 +247,6 @@ function deriveStatus(input: {
       }
     }
     return { status: 'installed', message: null }
-  }
-  if (legacyPending) {
-    return {
-      status: 'attention',
-      message: '检测到旧版 Loci 规则或 Skill，接入时将自动清理旧配置并安装新版插件。'
-    }
   }
   return { status: 'missing', message: null }
 }

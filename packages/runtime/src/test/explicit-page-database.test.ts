@@ -117,6 +117,42 @@ describe('explicit page database', () => {
       targetDatabase.close()
     }
   })
+
+  it('auto_name 为 1 时使用首个成功抓到的页面标题回填并清洗库名', () => {
+    const database = createDatabase(':memory:')
+    try {
+      const source = database.createSource({
+        ...sourceInput(null, 'https://sqlite.org/fts5.html'),
+        scopePath: '/',
+        name: 'sqlite',
+        autoName: true
+      })
+      const url = 'https://sqlite.org/fts5.html'
+      database.registerExplicitPageTargets(source.id, [url])
+      database.commitExplicitPageResults(
+        source.id,
+        [
+          {
+            url,
+            status: 'fetched',
+            document: {
+              url,
+              title: 'SQLite FTS5 Extension - SQLite FTS5 Extension',
+              markdown: '# SQLite FTS5 Extension',
+              language: 'en',
+              fetchMode: 'http',
+              crawledAt: '2026-08-25T00:00:00.000Z'
+            }
+          }
+        ],
+        'http',
+        null
+      )
+      expect(database.getSource(source.id).name).toBe('SQLite FTS5 Extension')
+    } finally {
+      database.close()
+    }
+  })
 })
 
 type Database = ReturnType<typeof createDatabase>

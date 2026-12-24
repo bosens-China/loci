@@ -24,6 +24,7 @@ export const categories = sqliteTable('categories', {
 export const documentSources = sqliteTable('document_sources', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
+  autoName: integer('auto_name').notNull().default(0),
   category: text('category')
     .notNull()
     .default(DEFAULT_LIBRARY_CATEGORY)
@@ -34,8 +35,8 @@ export const documentSources = sqliteTable('document_sources', {
   fetchMode: text('fetch_mode').$type<'auto' | 'http' | 'browser'>().notNull(),
   pageLimit: integer('page_limit').notNull(),
   scopePath: text('scope_path').notNull(),
+  includePaths: text('include_paths'),
   excludePathPattern: text('exclude_path_pattern'),
-  schedule: text('schedule'),
   httpConcurrency: integer('http_concurrency'),
   browserConcurrency: integer('browser_concurrency'),
   iconUrl: text('icon_url'),
@@ -48,14 +49,7 @@ export const documentSources = sqliteTable('document_sources', {
   githubBlockedRevision: text('github_blocked_revision'),
   githubBlockedLimitKind: text('github_blocked_limit_kind').$type<'archive' | 'markdown'>(),
   githubBlockedLimitBytes: integer('github_blocked_limit_bytes'),
-  discoveryMode: text('discovery_mode').$type<'site' | 'agent_review'>().notNull().default('site'),
   resolvedDiscovery: text('resolved_discovery').$type<ResolvedSourceDiscovery>(),
-  reviewGoal: text('review_goal'),
-  sourceType: text('source_type').$type<'local' | 'cloud'>().notNull(),
-  cloudServerUrl: text('cloud_server_url'),
-  cloudLibraryId: text('cloud_library_id'),
-  cloudRevision: text('cloud_revision'),
-  cloudAutoSync: integer('cloud_auto_sync').notNull(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull()
 })

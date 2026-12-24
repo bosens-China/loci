@@ -49,41 +49,28 @@ export function restoreDatabaseBackup(
 
     const insertSource = database.prepare(
       `INSERT INTO document_sources
-       (id, name, first_url, hostname, fetch_mode, page_limit, scope_path, exclude_path_pattern, schedule, http_concurrency,
-        browser_concurrency, icon_url, source_type, cloud_server_url, cloud_library_id,
-        cloud_revision, cloud_auto_sync, document_kind, source_identity, github_archive_limit_mb,
+       (id, name, auto_name, first_url, hostname, fetch_mode, page_limit, scope_path, include_paths, exclude_path_pattern, http_concurrency,
+        browser_concurrency, icon_url, document_kind, source_identity, github_archive_limit_mb,
         github_markdown_limit_mb, github_default_branch, github_revision, github_blocked_revision,
-        github_blocked_limit_kind, github_blocked_limit_bytes, discovery_mode, resolved_discovery,
-        review_goal,
+        github_blocked_limit_kind, github_blocked_limit_bytes, resolved_discovery,
         category, version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     for (const source of sources) {
-      const sourceType = source.source_type ?? 'local'
-      if (
-        sourceType === 'cloud' &&
-        (!source.cloud_server_url || !source.cloud_library_id || !source.cloud_revision)
-      ) {
-        throw new Error(`云文档来源信息不完整：${source.name}`)
-      }
       insertSource.run(
         source.id,
         source.name,
+        source.auto_name ?? 0,
         source.first_url,
         source.hostname,
         source.fetch_mode,
         source.page_limit,
         source.scope_path ?? '/',
+        source.include_paths ?? null,
         source.exclude_path_pattern ?? null,
-        source.schedule,
-        source.http_concurrency ?? source.concurrency ?? null,
-        source.browser_concurrency ?? source.concurrency ?? null,
+        source.http_concurrency ?? null,
+        source.browser_concurrency ?? null,
         source.icon_url,
-        sourceType,
-        sourceType === 'cloud' ? (source.cloud_server_url ?? null) : null,
-        sourceType === 'cloud' ? (source.cloud_library_id ?? null) : null,
-        sourceType === 'cloud' ? (source.cloud_revision ?? null) : null,
-        sourceType === 'cloud' ? (source.cloud_auto_sync ?? 0) : 0,
         source.document_kind,
         source.source_identity,
         source.github_archive_limit_mb ?? null,
@@ -93,9 +80,7 @@ export function restoreDatabaseBackup(
         source.github_blocked_revision ?? null,
         source.github_blocked_limit_kind ?? null,
         source.github_blocked_limit_bytes ?? null,
-        source.discovery_mode ?? 'site',
         source.resolved_discovery ?? null,
-        source.review_goal ?? null,
         source.category,
         source.version,
         source.created_at,

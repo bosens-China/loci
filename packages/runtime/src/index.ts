@@ -29,5 +29,18 @@ export * from './update-check.js'
 export * from './document-query.js'
 export * from './document-content-utils.js'
 export { embeddingModelId } from './embedding-catalog.js'
-export { DEFAULT_LIBRARY_CATEGORY, DEFAULT_LIBRARY_VERSION } from '@loci/shared'
-export { inspectSource, type SourceInspection, type InspectSourceOptions } from '@loci/core'
+export {
+  DEFAULT_LIBRARY_CATEGORY,
+  DEFAULT_LIBRARY_VERSION,
+  normalizeIncludePaths,
+  parseOpenApiUrlHint
+} from '@loci/shared'
+export {
+  inspectSource,
+  type SourceCandidateItem,
+  type SourceInspectUrlHint,
+  type SourceInspection,
+  type SourceInspectionItemsPage,
+  type SourceOpenApiSummary,
+  type InspectSourceOptions
+} from '@loci/core'

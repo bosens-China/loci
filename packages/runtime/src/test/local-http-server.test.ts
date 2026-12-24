@@ -30,6 +30,7 @@ describe('本机 HTTP 服务', () => {
     const first = runtime.createSource({
       name: 'Original',
       url: 'https://example.test/guide',
+      scopePath: '/',
       mode: 'http',
       browserConcurrency: 3,
       pageLimit: 10
@@ -42,7 +43,8 @@ describe('本机 HTTP 服务', () => {
           name: '变更',
           category: '事务测试',
           version: 'latest',
-          url: first.url
+          url: first.url,
+          scopePath: '/'
         })
       })
       expect(locked.status).toBe(409)
@@ -61,6 +63,7 @@ describe('本机 HTTP 服务', () => {
         category: ' 工具/团队 ',
         version: ' latest ',
         url: 'https://example.test/api',
+        scopePath: '/',
         httpConcurrency: 4
       })
     })
@@ -230,8 +233,7 @@ describe('本机 HTTP 服务', () => {
     })
 
     const aliasInspect = await fetch(`${server.endpoint}/api/agents/claude-code`)
-    expect(aliasInspect.status).toBe(200)
-    expect(await aliasInspect.json()).toMatchObject({ client: 'claude' })
+    expect(aliasInspect.status).toBe(404)
   })
 
   it('拦截跨站 Sec-Fetch-Site 请求、非法静态路径，支持超 1MB 文档编辑与跨平台路径脱敏', async () => {

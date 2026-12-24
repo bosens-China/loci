@@ -3,7 +3,10 @@ import { inspectSource } from '@loci/core'
 import {
   DOCUMENT_SOURCE_DEFAULTS,
   EMBEDDING_MODEL_IDS,
+  MAX_INCLUDE_PATH_LENGTH,
+  MAX_INCLUDE_PATHS,
   extractGithubUrlScopePath,
+  extractWebUrlScopePath,
   parseGithubRepositoryUrl
 } from '@loci/shared'
 import { z } from 'zod'
@@ -39,7 +42,7 @@ const editSection = z.strictObject({
   operationId: text.optional()
 })
 const source = z.strictObject({
-  name: text,
+  name: text.optional(),
   category: z.string().nullable().optional(),
   version: z.string().nullable().optional(),
   url: z.httpUrl(),
@@ -47,6 +50,11 @@ const source = z.strictObject({
   mode: z.enum(['auto', 'http', 'browser']).optional(),
   pageLimit: number.optional(),
   scopePath: z.string().optional(),
+  includePaths: z
+    .array(z.string().max(MAX_INCLUDE_PATH_LENGTH * 3))
+    .max(MAX_INCLUDE_PATHS)
+    .nullable()
+    .optional(),
   excludePathPattern: z.string().nullable().optional(),
   httpConcurrency: optionalNumber,
   browserConcurrency: optionalNumber,
@@ -87,7 +95,16 @@ const settings = z.strictObject({
 const inspect = z.strictObject({
   url: z.httpUrl(),
   scopePath: text.optional(),
-  excludePathPattern: text.nullable().optional()
+  includePaths: z
+    .array(z.string().max(MAX_INCLUDE_PATH_LENGTH * 3))
+    .max(MAX_INCLUDE_PATHS)
+    .nullable()
+    .optional(),
+  excludePathPattern: text.nullable().optional(),
+  includeItems: z.boolean().optional(),
+  query: z.string().max(500).optional(),
+  offset: number.min(0).optional(),
+  limit: number.min(1).max(500).optional()
 })
 
 /** 前台 Web 与 CLI 直接调用相同的运行时方法，所有 JSON 输入首先经过边界校验。 */
@@ -184,15 +201,17 @@ export async function handleLocalApi(
       if (!runtime.database.hasSource(id)) return ok({ error: '文档库不存在' }, 404)
       if (!action && method === 'PUT') {
         const parsed = source.parse(await readJson(request))
+        // 在锁与事务内保留未显式提交的 name 与 includePaths，避免锁外预读竞态覆写。
         return ok(
           runtime.updateSource(id, {
             ...DOCUMENT_SOURCE_DEFAULTS,
             ...parsed,
+            includePaths: parsed.includePaths,
             scopePath:
               parsed.scopePath ??
               (parseGithubRepositoryUrl(parsed.url)
                 ? extractGithubUrlScopePath(parsed.url)
-                : DOCUMENT_SOURCE_DEFAULTS.scopePath)
+                : extractWebUrlScopePath(parsed.url))
           })
         )
       }

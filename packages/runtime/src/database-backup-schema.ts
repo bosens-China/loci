@@ -2,8 +2,11 @@ import { z } from 'zod'
 import { DOCUMENT_SOURCE_LIMITS, normalizeExcludePathPattern } from '@loci/core'
 import {
   APP_SETTINGS_LIMITS,
+  MAX_INCLUDE_PATH_LENGTH,
+  MAX_INCLUDE_PATHS,
   isValidBatchIntervalRange,
-  isValidBatchIntervalSeconds
+  isValidBatchIntervalSeconds,
+  normalizeIncludePaths
 } from '@loci/shared'
 
 const pageLimitSchema = z
@@ -38,6 +41,7 @@ const sourceSchema = z
     id: z.string().min(1),
     // 兼容统一名称上限生效前导出的旧数据。
     name: z.string().min(DOCUMENT_SOURCE_LIMITS.nameLength.min),
+    auto_name: z.number().int().min(0).max(1).optional(),
     first_url: z.string().url(),
     category: z.string().nullable().optional(),
     version: z.string().nullable().optional(),
@@ -45,17 +49,26 @@ const sourceSchema = z
     fetch_mode: z.enum(['auto', 'http', 'browser']),
     page_limit: pageLimitSchema,
     scope_path: z.string().startsWith('/').optional(),
+    include_paths: z
+      .string()
+      .max(MAX_INCLUDE_PATHS * (MAX_INCLUDE_PATH_LENGTH * 3 + 4))
+      .refine((raw) => {
+        try {
+          const parsed: unknown = JSON.parse(raw)
+          if (!Array.isArray(parsed)) return false
+          if (parsed.some((item) => typeof item !== 'string')) return false
+          normalizeIncludePaths(parsed)
+          return true
+        } catch {
+          return false
+        }
+      }, '白名单路径 JSON 或路径格式无效')
+      .nullable()
+      .optional(),
     exclude_path_pattern: excludePathPatternSchema.nullable().optional(),
-    schedule: z.string().nullable(),
     http_concurrency: concurrencySchema.nullable().optional(),
     browser_concurrency: concurrencySchema.nullable().optional(),
-    concurrency: concurrencySchema.nullable().optional(),
     icon_url: z.string().nullable(),
-    source_type: z.enum(['local', 'cloud']).optional(),
-    cloud_server_url: z.string().nullable().optional(),
-    cloud_library_id: z.string().nullable().optional(),
-    cloud_revision: z.string().nullable().optional(),
-    cloud_auto_sync: z.number().int().min(0).max(1).optional(),
     document_kind: z.enum(['web', 'github']).optional(),
     source_identity: z.string().nullable().optional(),
     github_archive_limit_mb: githubSizeSchema.nullable().optional(),
@@ -65,9 +78,7 @@ const sourceSchema = z
     github_blocked_revision: z.string().nullable().optional(),
     github_blocked_limit_kind: z.enum(['archive', 'markdown']).nullable().optional(),
     github_blocked_limit_bytes: z.number().int().positive().nullable().optional(),
-    discovery_mode: z.enum(['site', 'agent_review']).optional(),
     resolved_discovery: z.enum(['github', 'llms', 'openapi', 'pages']).nullable().optional(),
-    review_goal: z.string().max(2_000).nullable().optional(),
     created_at: z.string().datetime(),
     updated_at: z.string().datetime()
   })
@@ -183,8 +194,6 @@ const crawlFailureSchema = z
 
 const settingsSchema = z
   .object({
-    // 兼容旧备份；HTTP MCP 已移除，导入时忽略该字段。
-    mcp_port: z.number().int().optional(),
     theme: z.enum(['auto', 'light', 'dark']),
     http_concurrency: concurrencySchema,
     browser_concurrency: concurrencySchema,
@@ -196,7 +205,6 @@ const settingsSchema = z
       .optional(),
     batch_interval_seconds: z.number().int().refine(isValidBatchIntervalSeconds).optional(),
     batch_interval_max_seconds: z.number().int().refine(isValidBatchIntervalSeconds).optional(),
-    server_url: z.string().url().optional(),
     github_archive_limit_mb: githubSizeSchema.optional(),
     github_markdown_limit_mb: githubSizeSchema.optional()
   })
@@ -229,21 +237,6 @@ const hostnameCrawlPolicySchema = z
     '域名批次间隔最大值不能小于最小值'
   )
 
-const operationLogSchema = z
-  .object({
-    id: z.number().int().positive(),
-    category: z.enum(['task', 'library', 'settings', 'cloud', 'maintenance', 'system']),
-    action: z.string().min(1),
-    level: z.enum(['info', 'warning', 'error']),
-    resource_type: z.string().nullable(),
-    resource_id: z.string().nullable(),
-    hostname: z.string().nullable(),
-    message: z.string(),
-    details_json: z.string().nullable(),
-    created_at: z.string().datetime()
-  })
-  .strict()
-
 export const lociBackupSchema = z
   .object({
     format: z.literal('loci-backup'),
@@ -267,7 +260,6 @@ export const lociBackupSchema = z
         crawlRuns: z.array(crawlRunSchema),
         crawlFailures: z.array(crawlFailureSchema).optional(),
         hostnameCrawlPolicies: z.array(hostnameCrawlPolicySchema).optional(),
-        operationLogs: z.array(operationLogSchema).optional(),
         settings: settingsSchema.optional()
       })
       .strict()
@@ -289,9 +281,6 @@ export const lociBackupSchema = z
       })
     }
     const sourceIds = new Set(data.sources.map((source) => source.id))
-    const sourceTypes = new Map(
-      data.sources.map((source) => [source.id, source.source_type ?? 'local'] as const)
-    )
     validateUniqueIds(data.sources, ['data', 'sources'], context)
     validateUniqueIds(data.documents, ['data', 'documents'], context)
     validateUniqueIds(data.crawlRuns, ['data', 'crawlRuns'], context)
@@ -313,12 +302,6 @@ export const lociBackupSchema = z
           code: 'custom',
           path: ['data', 'explicitPageTargets', index, 'source_id'],
           message: '引用的文档源不存在'
-        })
-      } else if (sourceTypes.get(target.source_id) === 'cloud') {
-        context.addIssue({
-          code: 'custom',
-          path: ['data', 'explicitPageTargets', index, 'source_id'],
-          message: '云文档副本不能包含指定页面目标'
         })
       }
       const key = `${target.source_id}\n${target.url}`

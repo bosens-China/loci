@@ -127,16 +127,6 @@ describe('database backup', () => {
       delete backup.data.sources[0]!.category
       delete backup.data.sources[0]!.version
       delete backup.data.documents[0]!.manual
-      Object.assign(backup.data.settings!, {
-        mcp_port: 41000,
-        server_url: 'https://legacy.example'
-      })
-      Object.assign(backup.data.sources[0]!, {
-        discovery_mode: 'agent_review',
-        review_goal: '旧审查目标',
-        schedule: '0 1 * * *'
-      })
-      Object.assign(backup.data, { operationLogs: [] })
       const invalid = structuredClone(backup)
       invalid.data.documents[0]!.source_id = 'missing-source'
       expect(() => targetDatabase.importBackup(invalid)).toThrow()

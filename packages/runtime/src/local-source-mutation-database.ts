@@ -7,6 +7,7 @@ import {
   getHostname,
   isPathExcluded,
   isUrlInScope,
+  looksLikeOpenApiDocumentationUrl,
   normalizeExcludePathPattern,
   normalizeScopePath,
   normalizeUrl,
@@ -15,12 +16,14 @@ import {
 import {
   DEFAULT_LIBRARY_CATEGORY,
   DEFAULT_LIBRARY_VERSION,
+  extractWebUrlScopePath,
+  normalizeIncludePaths,
   type CreateSourceInput,
   type DocumentSource,
   type SourceKind,
   type UpdateSourceInput
 } from '@loci/shared'
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import {
   assertLocalSourceIdentityAvailable,
   createWebSourceIdentity,
@@ -32,19 +35,26 @@ import {
 import { ensureCategory } from './category-database.js'
 import { deleteDocumentsOutsideScope } from './database-source-scope.js'
 import { validateSourceInput } from './database-values.js'
+import { parseIncludePathsColumn } from './database-values-utils.js'
 import { deleteSourceDocuments } from './document-content-database.js'
 import type { LociDrizzleDatabase } from './drizzle-database.js'
 import { documentSources, explicitPageTargets } from './drizzle-schema.js'
 
 type ReuseSource = (
   source: DocumentSource,
-  save: (input: UpdateSourceInput) => DocumentSource
+  save: (input: Omit<UpdateSourceInput, 'name'> & { name?: string }) => DocumentSource
 ) => DocumentSource
 
 export interface LocalSourceMutationDatabase {
-  createSource: (input: CreateSourceInput) => DocumentSource
-  upsertSource: (input: CreateSourceInput, reuse?: ReuseSource) => DocumentSource
-  updateSource: (id: string, input: UpdateSourceInput) => DocumentSource
+  createSource: (input: CreateSourceInput & { autoName?: boolean }) => DocumentSource
+  upsertSource: (
+    input: CreateSourceInput & { autoName?: boolean },
+    reuse?: ReuseSource
+  ) => DocumentSource
+  updateSource: (
+    id: string,
+    input: Omit<UpdateSourceInput, 'name'> & { name?: string }
+  ) => DocumentSource
   deleteSource: (id: string) => void
 }
 
@@ -74,7 +84,7 @@ function sourceMetadata(drizzle: LociDrizzleDatabase, input: CreateSourceInput) 
 export function createSourceInTransaction(
   database: DatabaseSync,
   drizzle: LociDrizzleDatabase,
-  input: CreateSourceInput,
+  input: CreateSourceInput & { autoName?: boolean },
   reuse?: ReuseSource
 ): DocumentSource {
   validateSourceInput(input)
@@ -106,11 +116,13 @@ export function createSourceInTransaction(
         id,
         ...metadata,
         name: input.name.trim(),
+        autoName: input.autoName ? 1 : 0,
         firstUrl: resolved.url,
         hostname: resolved.hostname,
         fetchMode: resolved.mode,
         pageLimit: input.pageLimit,
         scopePath: resolved.scopePath,
+        includePaths: resolved.includePaths ? JSON.stringify(resolved.includePaths) : null,
         excludePathPattern: resolved.excludePathPattern,
         httpConcurrency: input.httpConcurrency,
         browserConcurrency: input.browserConcurrency,
@@ -118,8 +130,6 @@ export function createSourceInTransaction(
         sourceIdentity: resolved.identity,
         githubArchiveLimitMb: input.githubArchiveLimitMb ?? null,
         githubMarkdownLimitMb: input.githubMarkdownLimitMb ?? null,
-        sourceType: 'local',
-        cloudAutoSync: 0,
         createdAt: now,
         updatedAt: now
       })
@@ -134,19 +144,25 @@ function updateSourceInTransaction(
   database: DatabaseSync,
   drizzle: LociDrizzleDatabase,
   id: string,
-  input: UpdateSourceInput
+  input: Omit<UpdateSourceInput, 'name'> & { name?: string }
 ): DocumentSource {
-  validateSourceInput(input)
-  const resolved = resolveSourceInput(input)
-  const current = drizzle
-    .select()
-    .from(documentSources)
-    .where(and(eq(documentSources.id, id), eq(documentSources.sourceType, 'local')))
-    .get()
+  const current = drizzle.select().from(documentSources).where(eq(documentSources.id, id)).get()
   if (!current) throw new Error('文档源不存在')
+  const explicitName = input.name?.trim()
+  const currentIncludePaths = parseIncludePathsColumn(current.includePaths)
+  const mergedInput: UpdateSourceInput = {
+    ...input,
+    name: explicitName || current.name,
+    includePaths: input.includePaths === undefined ? currentIncludePaths : input.includePaths
+  }
+  validateSourceInput(mergedInput)
+  const resolved = resolveSourceInput(mergedInput)
+  const includePathsChanged =
+    JSON.stringify(currentIncludePaths) !== JSON.stringify(resolved.includePaths)
   const resetGithubState =
     current.firstUrl !== resolved.url ||
     current.scopePath !== resolved.scopePath ||
+    includePathsChanged ||
     current.excludePathPattern !== resolved.excludePathPattern ||
     current.pageLimit !== input.pageLimit ||
     current.githubArchiveLimitMb !== (input.githubArchiveLimitMb ?? null) ||
@@ -155,6 +171,7 @@ function updateSourceInTransaction(
     current.firstUrl !== resolved.url ||
     current.documentKind !== resolved.kind ||
     current.scopePath !== resolved.scopePath ||
+    includePathsChanged ||
     current.excludePathPattern !== resolved.excludePathPattern
   const clearDocuments =
     current.documentKind !== resolved.kind ||
@@ -164,7 +181,7 @@ function updateSourceInTransaction(
   const fetchMode =
     resolved.kind === 'github' && !clearDocuments ? current.fetchMode : resolved.mode
   try {
-    const metadata = sourceMetadata(drizzle, input)
+    const metadata = sourceMetadata(drizzle, mergedInput)
     assertLocalSourceIdentityAvailable(
       drizzle,
       resolved.identity,
@@ -176,12 +193,14 @@ function updateSourceInTransaction(
       .update(documentSources)
       .set({
         ...metadata,
-        name: input.name.trim(),
+        name: mergedInput.name.trim(),
+        ...(explicitName ? { autoName: 0 } : {}),
         firstUrl: resolved.url,
         hostname: resolved.hostname,
         fetchMode,
         pageLimit: input.pageLimit,
         scopePath: resolved.scopePath,
+        includePaths: resolved.includePaths ? JSON.stringify(resolved.includePaths) : null,
         excludePathPattern: resolved.excludePathPattern,
         httpConcurrency: input.httpConcurrency,
         browserConcurrency: input.browserConcurrency,
@@ -200,7 +219,7 @@ function updateSourceInTransaction(
           : {}),
         updatedAt: new Date().toISOString()
       })
-      .where(and(eq(documentSources.id, id), eq(documentSources.sourceType, 'local')))
+      .where(eq(documentSources.id, id))
       .run()
     if (Number(result.changes) !== 1) throw new Error('文档源不存在')
     if (clearDocuments) {
@@ -209,6 +228,7 @@ function updateSourceInTransaction(
     } else {
       if (
         current.scopePath !== resolved.scopePath ||
+        includePathsChanged ||
         current.excludePathPattern !== resolved.excludePathPattern
       ) {
         deleteDocumentsOutsideScope(
@@ -217,7 +237,8 @@ function updateSourceInTransaction(
           resolved.hostname,
           resolved.scopePath,
           resolved.excludePathPattern,
-          resolved.kind
+          resolved.kind,
+          resolved.includePaths
         )
       }
       if (resolved.kind === 'github') {
@@ -255,6 +276,7 @@ interface ResolvedSourceInput {
   hostname: string
   mode: 'auto' | 'http' | 'browser'
   scopePath: string
+  includePaths: string[] | null
   excludePathPattern: string | null
   identity: string
 }
@@ -268,10 +290,14 @@ function resolveSourceInput(input: CreateSourceInput | UpdateSourceInput): Resol
   const scopePath =
     kind === 'github'
       ? normalizeScopePath(input.scopePath ?? extractGithubUrlScopePath(input.url))
-      : normalizeScopePath(input.scopePath ?? DOCUMENT_SOURCE_DEFAULTS.scopePath)
+      : normalizeScopePath(input.scopePath ?? extractWebUrlScopePath(input.url))
+  const includePaths = normalizeIncludePaths(input.includePaths)
   const excludePathPattern = normalizeExcludePathPattern(input.excludePathPattern)
   if (kind === 'web') {
-    if (!isUrlInScope(url, hostname, scopePath)) throw new Error('起始页面不在收录范围内')
+    const isOpenApiEntry = looksLikeOpenApiDocumentationUrl(url)
+    if (!isOpenApiEntry && !includePaths?.length && !isUrlInScope(url, hostname, scopePath)) {
+      throw new Error('起始页面不在收录范围内')
+    }
     if (isPathExcluded(url, excludePathPattern)) throw new Error('起始页面不能被排除路径正则命中')
   }
   return {
@@ -280,6 +306,7 @@ function resolveSourceInput(input: CreateSourceInput | UpdateSourceInput): Resol
     hostname,
     mode,
     scopePath,
+    includePaths,
     excludePathPattern,
     identity:
       kind === 'github'

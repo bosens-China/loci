@@ -22,8 +22,6 @@ export interface UpdateCheckCache {
   attemptId?: string
   failed?: boolean
   latestVersion?: string
-  /** 兼容旧版按自然日记录的缓存字段。 */
-  checkedOn?: string
 }
 
 export interface UpdateCheckOptions {
@@ -85,8 +83,7 @@ export function readUpdateCache(cacheDir?: string): UpdateCheckCache {
           : undefined,
       latestVersion: typeof record.latestVersion === 'string' ? record.latestVersion : undefined,
       attemptId: typeof record.attemptId === 'string' ? record.attemptId : undefined,
-      failed: record.failed === true || undefined,
-      checkedOn: typeof record.checkedOn === 'string' ? record.checkedOn : undefined
+      failed: record.failed === true || undefined
     }
   } catch {
     return {}
@@ -109,13 +106,6 @@ export function shouldCheckForUpdate(cache: UpdateCheckCache, now = Date.now()):
     return false
   }
   if (typeof cache.attemptedAt === 'number' && now - cache.attemptedAt < UPDATE_RETRY_INTERVAL_MS) {
-    return false
-  }
-  if (
-    cache.checkedAt === undefined &&
-    cache.attemptedAt === undefined &&
-    cache.checkedOn === formatLocalDate(now)
-  ) {
     return false
   }
   return true
@@ -275,9 +265,4 @@ function isTruthyFlag(value: string | undefined): boolean {
   if (!value) return false
   const normalized = value.trim().toLowerCase()
   return normalized === '1' || normalized === 'true' || normalized === 'yes'
-}
-
-function formatLocalDate(timestamp: number): string {
-  const now = new Date(timestamp)
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 }

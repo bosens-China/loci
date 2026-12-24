@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { lociBackupSchema, type LociBackup } from './database-backup-schema.js'
+import { parseIncludePathsColumn } from './database-values-utils.js'
 
 export interface BackupExportOptions {
   categories?: readonly string[]
@@ -35,11 +36,17 @@ export function exportDatabaseBackup(
         `SELECT name, sort_order, created_at FROM categories${where(`name IN (SELECT category FROM document_sources WHERE ${predicate})`)} ORDER BY sort_order, name`
       ),
       sources:
-        rows(`SELECT id, name, category, version, first_url, hostname, fetch_mode, page_limit, scope_path, exclude_path_pattern, schedule,
-        http_concurrency, browser_concurrency, icon_url, source_type, cloud_server_url, cloud_library_id, cloud_revision, cloud_auto_sync,
+        rows(`SELECT id, name, auto_name, category, version, first_url, hostname, fetch_mode, page_limit, scope_path, include_paths, exclude_path_pattern,
+        http_concurrency, browser_concurrency, icon_url,
         created_at, updated_at, document_kind, source_identity, github_archive_limit_mb, github_markdown_limit_mb, github_default_branch,
-        github_revision, github_blocked_revision, github_blocked_limit_kind, github_blocked_limit_bytes, discovery_mode, resolved_discovery, review_goal
-        FROM document_sources${where(predicate)} ORDER BY created_at`),
+        github_revision, github_blocked_revision, github_blocked_limit_kind, github_blocked_limit_bytes, resolved_discovery
+        FROM document_sources${where(predicate)} ORDER BY created_at`).map((row) => {
+          const record = row as Record<string, unknown>
+          const normalized = parseIncludePathsColumn(
+            typeof record.include_paths === 'string' ? record.include_paths : null
+          )
+          return { ...record, include_paths: normalized ? JSON.stringify(normalized) : null }
+        }),
       documents: rows(`SELECT * FROM documents${sourceFilter} ORDER BY crawled_at`),
       explicitPageTargets: rows(
         `SELECT * FROM explicit_page_targets${sourceFilter} ORDER BY created_at, url`

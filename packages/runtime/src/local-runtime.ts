@@ -10,7 +10,9 @@ import {
   DEFAULT_LIBRARY_CATEGORY,
   deriveSourceName,
   extractGithubUrlScopePath,
+  extractWebUrlScopePath,
   getSourcePatchContentRemovalRisk,
+  normalizeIncludePaths,
   parseGithubRepositoryUrl,
   type CrawlProgress,
   type ForegroundCrawlState,
@@ -131,8 +133,24 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
       patch = { ...patch, category: patch.category?.trim() || DEFAULT_LIBRARY_CATEGORY }
     if (patch.version !== undefined)
       patch = { ...patch, version: patch.version?.trim() || DEFAULT_LIBRARY_VERSION }
+    if (patch.includePaths !== undefined)
+      patch = { ...patch, includePaths: normalizeIncludePaths(patch.includePaths) }
+    if (patch.url !== undefined && patch.scopePath === undefined) {
+      const nextRepo = parseGithubRepositoryUrl(patch.url)
+      patch = {
+        ...patch,
+        scopePath: nextRepo
+          ? extractGithubUrlScopePath(patch.url)
+          : extractWebUrlScopePath(patch.url)
+      }
+    }
     if (
-      !Object.entries(patch).some(([key, value]) => source[key as keyof DocumentSource] !== value)
+      !Object.entries(patch).some(([key, value]) => {
+        if (key === 'includePaths') {
+          return JSON.stringify(source.includePaths ?? null) !== JSON.stringify(value ?? null)
+        }
+        return source[key as keyof DocumentSource] !== value
+      })
     )
       return source
     return mutateSource(source.id, '编辑文档库', () => {
@@ -150,18 +168,25 @@ export function createLocalRuntime(options: LocalRuntimeOptions = {}): LocalRunt
   ) =>
     writeMetadata(() => {
       const githubRepo = parseGithubRepositoryUrl(url)
+      const hasExplicitName = Boolean(patch.name?.trim())
+      const normalizedPatch = {
+        ...patch,
+        ...(!hasExplicitName ? { name: undefined } : {}),
+        ...(patch.includePaths !== undefined
+          ? { includePaths: normalizeIncludePaths(patch.includePaths) }
+          : {})
+      }
       return database.upsertSource(
         {
           ...DOCUMENT_SOURCE_DEFAULTS,
           url,
           kind,
-          name: githubRepo?.repo ?? deriveSourceName(url),
-          scopePath: githubRepo
-            ? extractGithubUrlScopePath(url)
-            : DOCUMENT_SOURCE_DEFAULTS.scopePath,
-          ...patch
+          scopePath: githubRepo ? extractGithubUrlScopePath(url) : extractWebUrlScopePath(url),
+          ...normalizedPatch,
+          name: normalizedPatch.name?.trim() || githubRepo?.repo || deriveSourceName(url),
+          autoName: !hasExplicitName
         },
-        (source, save) => applySourceConfig(source, patch, allowContentRemoval, save)
+        (source, save) => applySourceConfig(source, normalizedPatch, allowContentRemoval, save)
       )
     })
 

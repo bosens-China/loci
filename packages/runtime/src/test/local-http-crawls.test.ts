@@ -70,8 +70,10 @@ it('前台重复同步共享进度，取消保留上次正文，重试完成后�
     expect(runtime.database.listCrawlHistory(library.id)).toHaveLength(1)
     hold = false
     expect((await post('sync')).status).toBe(202)
-    await vi.waitFor(async () =>
-      expect(await state()).toMatchObject({ status: 'completed', progress: { succeeded: 1 } })
+    await vi.waitFor(
+      async () =>
+        expect(await state()).toMatchObject({ status: 'completed', progress: { succeeded: 1 } }),
+      { timeout: 5_000 }
     )
     expect(
       runtime.readDocuments({ libraryId: library.id, targets: '/guide' })[0]?.content

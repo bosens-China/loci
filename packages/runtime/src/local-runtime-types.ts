@@ -59,10 +59,13 @@ export interface LocalRuntime
   upsertSource: LocalRuntime['createSource']
   patchSource: (
     id: string,
-    input: Partial<Omit<UpdateSourceInput, 'url' | 'kind'>>,
+    input: Partial<Omit<UpdateSourceInput, 'kind'>>,
     allowContentRemoval?: boolean
   ) => DocumentSource
-  updateSource: (id: string, input: UpdateSourceInput) => DocumentSource
+  updateSource: (
+    id: string,
+    input: Omit<UpdateSourceInput, 'name'> & { name?: string }
+  ) => DocumentSource
   isCrawling: (sourceId: string) => boolean
   getCrawlState: (sourceId: string) => CrawlRunState | undefined
   resetCrawlStates: () => void

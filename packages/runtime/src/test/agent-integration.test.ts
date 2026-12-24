@@ -56,7 +56,7 @@ function installFakeNativeCli(homeDir: string, cli: 'codex' | 'claude'): string 
 const fs = require('node:fs')
 const path = require('node:path')
 const args = process.argv.slice(2)
-const home = process.env.CODEX_HOME || path.join(process.env.HOME, '.codex')
+const home = process.env.CODEX_HOME || path.join(process.env.HOME || process.env.USERPROFILE || ${JSON.stringify(homeDir)}, '.codex')
 const configPath = path.join(home, 'config.toml')
 fs.mkdirSync(home, { recursive: true })
 const read = () => (fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '')
@@ -84,7 +84,7 @@ if (args[0] === 'plugin' && args[1] === 'add') {
 const fs = require('node:fs')
 const path = require('node:path')
 const args = process.argv.slice(2)
-const home = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, '.claude')
+const home = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || process.env.USERPROFILE || ${JSON.stringify(homeDir)}, '.claude')
 const regPath = path.join(home, 'plugins', 'installed_plugins.json')
 fs.mkdirSync(path.dirname(regPath), { recursive: true })
 const read = () => (fs.existsSync(regPath) ? JSON.parse(fs.readFileSync(regPath, 'utf8')) : { plugins: {} })
@@ -105,6 +105,9 @@ if (args[0] === 'plugin' && args[1] === 'install') {
 `
   writeFileSync(binPath, script, 'utf8')
   chmodSync(binPath, 0o755)
+  if (process.platform === 'win32') {
+    writeFileSync(`${binPath}.cmd`, `@node "%~dp0\\${cli}" %*\r\n`, 'utf8')
+  }
   return binPath
 }
 
@@ -185,7 +188,7 @@ describe('Agent 全局接入服务', () => {
     expect(readFileSync(piAgents, 'utf8').trim()).toBe('# My Pi Rules')
   })
 
-  it('Codex 与 Claude 在缺少 CLI 时报告 unavailable，提供 CLI 后支持接入、别名与过期检测', async () => {
+  it('Codex 与 Claude 在缺少 CLI 时报告 unavailable，提供 CLI 后支持接入与过期检测，并拒绝 claude-code 别名', async () => {
     const { homeDir, service } = createService()
     mkdirSync(join(homeDir, '.codex'), { recursive: true })
     mkdirSync(join(homeDir, '.claude'), { recursive: true })
@@ -196,31 +199,20 @@ describe('Agent 全局接入服务', () => {
       cliAvailable: false,
       status: 'unavailable'
     })
-    expect(await service.inspect('claude-code')).toMatchObject({
+    expect(await service.inspect('claude')).toMatchObject({
       client: 'claude',
       detected: true,
       cliAvailable: false,
       status: 'unavailable'
     })
+    await expect(service.inspect('claude-code')).rejects.toThrow('不支持的 Agent 客户端')
     await expect(service.inspect('vscode')).rejects.toThrow('不支持的 Agent 客户端')
 
     // 缺少 CLI 时 setup 必须在写盘前失败
     const legacyCodex = join(homeDir, '.codex/AGENTS.md')
-    writeFileSync(legacyCodex, '<!-- loci:start -->\nold\n<!-- loci:end -->\n', 'utf8')
     await expect(service.setup('codex')).rejects.toThrow('命令行程序')
-    expect(readFileSync(legacyCodex, 'utf8')).toContain('<!-- loci:start -->')
 
-    // 仅存在旧版残留且缺少 CLI 时，remove 仍可安全清理旧版规则
-    const cleanedOnlyLegacy = await service.remove('codex')
-    expect(cleanedOnlyLegacy).toMatchObject({
-      changed: true,
-      legacyCleaned: [legacyCodex],
-      status: { status: 'unavailable', legacyPending: false }
-    })
-    expect(existsSync(legacyCodex)).toBe(true)
-    expect(readFileSync(legacyCodex, 'utf8')).toBe('')
-
-    // 提供可执行假 CLI 后完整走通 codex 与 claude-code 别名
+    // 提供可执行假 CLI 后完整走通 codex 与 claude
     installFakeNativeCli(homeDir, 'codex')
     installFakeNativeCli(homeDir, 'claude')
     expect(await service.inspect('codex')).toMatchObject({
@@ -251,92 +243,16 @@ describe('Agent 全局接入服务', () => {
       status: { status: 'missing' }
     })
 
-    const claudeSetup = await service.setup('claude-code')
+    const claudeSetup = await service.setup('claude')
     expect(claudeSetup).toMatchObject({
       changed: true,
       status: { client: 'claude', status: 'installed', cliAvailable: true }
     })
-    expect(await service.remove('claude-code')).toMatchObject({
+    expect(await service.remove('claude')).toMatchObject({
       changed: true,
       status: { client: 'claude', status: 'missing' }
     })
-  })
-
-  it('清理旧版规则区块和 .loci-skill.json 目录，保留用户规则、CRLF，并拒绝破坏异常标记与非受管目录', async () => {
-    vi.stubEnv('PI_CODING_AGENT_DIR', undefined)
-    const { homeDir, service } = createService()
-
-    // 1. Cursor 旧版 loci.mdc（仅剩旧 frontmatter 时删除）+ 受管 Skill 目录
-    const cursorRule = join(homeDir, '.cursor/rules/loci.mdc')
-    const cursorSkill = join(homeDir, '.cursor/skills/use-loci')
-    mkdirSync(join(homeDir, '.cursor/rules'), { recursive: true })
-    mkdirSync(cursorSkill, { recursive: true })
-    writeFileSync(
-      cursorRule,
-      '---\ndescription: 优先使用 Loci 查询技术文档\nglobs:\nalwaysApply: true\n---\n\n<!-- loci:start -->\nold\n<!-- loci:end -->\n',
-      'utf8'
-    )
-    writeFileSync(
-      join(cursorSkill, '.loci-skill.json'),
-      JSON.stringify({ schemaVersion: 1, provider: 'loci', name: 'use-loci' }),
-      'utf8'
-    )
-    expect(await service.inspect('cursor')).toMatchObject({
-      status: 'attention',
-      legacyPending: true,
-      legacyPaths: [cursorRule, cursorSkill]
-    })
-    const cursorResult = await service.setup('cursor')
-    expect(cursorResult).toMatchObject({
-      changed: true,
-      legacyCleaned: [cursorRule, cursorSkill],
-      status: { status: 'installed', legacyPending: false }
-    })
-    expect(existsSync(cursorRule)).toBe(false)
-    expect(existsSync(cursorSkill)).toBe(false)
-
-    // 2. 共享文件保留周围规则和 CRLF，且不删除文件；符号链接和无标记目录绝不误删
-    const geminiRules = join(homeDir, '.gemini/GEMINI.md')
-    const realExternal = join(homeDir, 'external-skill')
-    const linkedSkill = join(homeDir, '.gemini/config/skills/use-loci')
-    mkdirSync(join(homeDir, '.gemini/config/skills'), { recursive: true })
-    mkdirSync(realExternal, { recursive: true })
-    writeFileSync(
-      join(realExternal, '.loci-skill.json'),
-      JSON.stringify({ schemaVersion: 1, provider: 'loci', name: 'use-loci' }),
-      'utf8'
-    )
-    symlinkSync(realExternal, linkedSkill, 'junction')
-    writeFileSync(
-      geminiRules,
-      '# Before\r\n\r\n<!-- loci:start -->\r\nOld Rule\r\n<!-- loci:end -->\r\n\r\n# After\r\n',
-      'utf8'
-    )
-    const antigravitySetup = await service.setup('antigravity')
-    expect(antigravitySetup.legacyCleaned).toEqual([geminiRules])
-    expect(readFileSync(geminiRules, 'utf8')).toBe('# Before\r\n\r\n# After\r\n')
-    expect(lstatSync(linkedSkill).isSymbolicLink()).toBe(true)
-    expect(existsSync(join(realExternal, '.loci-skill.json'))).toBe(true)
-
-    // 无标记普通目录绝不误删
-    const unmarkedSkill = join(homeDir, '.cursor/skills/use-loci')
-    mkdirSync(unmarkedSkill, { recursive: true })
-    writeFileSync(join(unmarkedSkill, 'SKILL.md'), '# custom\n', 'utf8')
-    expect((await service.inspect('cursor')).legacyPending).toBe(false)
-    await service.remove('cursor')
-    expect(existsSync(join(unmarkedSkill, 'SKILL.md'))).toBe(true)
-
-    // 3. 异常标记只告警不改文件
-    const piRules = join(homeDir, '.pi/agent/AGENTS.md')
-    mkdirSync(join(homeDir, '.pi/agent'), { recursive: true })
-    const broken = '# Keep\n<!-- loci:start -->\nunclosed\n'
-    writeFileSync(piRules, broken, 'utf8')
-    const inspectedBroken = await service.inspect('pi')
-    expect(inspectedBroken.status).toBe('attention')
-    expect(inspectedBroken.warnings).toHaveLength(1)
-    const removedBroken = await service.remove('pi')
-    expect(removedBroken.warnings.length).toBeGreaterThan(0)
-    expect(readFileSync(piRules, 'utf8')).toBe(broken)
+    expect(() => service.setup('claude-code')).toThrow('不支持的 Agent 客户端')
   })
 
   it('同客户端单飞复用、接入与移除串行收敛，并遵守跨进程文件锁等待与超时', async () => {

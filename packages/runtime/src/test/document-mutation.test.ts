@@ -266,7 +266,7 @@ it('独立进程竞争同一个小节追加，重试后仅有一个小节和一�
   }
 }, 15000)
 
-it('创建可重试，拒绝覆盖已有 URL，并在库锁与只读快照边界保护正文', () => {
+it('创建可重试，拒绝覆盖已有 URL，并在库锁边界保护正文', () => {
   const input = { title: 'Test', url: 'https://example.test/p#intro', content: 'untouched' }
   const first = runtime.createDocument(lib, input)
   expect(runtime.createDocument(lib, input).id).toBe(first.id)
@@ -277,19 +277,5 @@ it('创建可重试，拒绝覆盖已有 URL，并在库锁与只读快照边界
   } finally {
     lock.release()
   }
-  const sqlite = new DatabaseSync(join(dir, 'loci.sqlite'))
-  try {
-    sqlite.prepare("UPDATE document_sources SET source_type = 'cloud' WHERE id = ?").run(lib)
-  } finally {
-    sqlite.close()
-  }
-  expect(() => runtime.updateDocument(first.id, { content: 'changed' })).toThrow('只读')
-  expect(() => runtime.editDocumentSection(first.id, { action: 'add', heading: 'new' })).toThrow(
-    '只读'
-  )
-  expect(() => runtime.createDocument(lib, { ...input, path: 'new', url: undefined })).toThrow(
-    '只读'
-  )
-  expect(() => runtime.deleteDocuments(lib, first.id)).toThrow('只读')
   expect(runtime.readDocuments({ targets: first.id })[0]?.content).toBe('untouched')
 })

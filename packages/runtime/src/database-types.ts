@@ -29,6 +29,7 @@ export interface SourceCrawlCommit {
   documents: StoredDocument[]
   deletedUrls: string[]
   replaceAll: boolean
+  preserveExistingOpenApi?: boolean
   run?: { id: string; progress: CrawlProgress }
   explicitPages?: readonly ExplicitPageResult[]
   resolution: {
@@ -36,6 +37,7 @@ export interface SourceCrawlCommit {
     mode: 'http' | 'browser'
     iconUrl: string | null
     discovery: ResolvedSourceDiscovery
+    title?: string
     github?: { defaultBranch: string; revision: string }
   }
 }
@@ -71,7 +73,8 @@ export interface LociDatabase
     mode: 'http' | 'browser',
     iconUrl: string | null,
     github?: { defaultBranch: string; revision: string },
-    discovery?: ResolvedSourceDiscovery
+    discovery?: ResolvedSourceDiscovery,
+    title?: string
   ) => void
   replaceSourceDocuments: (sourceId: string, documents: StoredDocument[]) => void
   commitSourceCrawl: (id: string, commit: SourceCrawlCommit) => boolean

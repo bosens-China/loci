@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ClearDataCounts, ClearDataScope, ClearDataSummary } from '@loci/shared'
-import { and, count, eq, isNotNull, lt, ne, or } from 'drizzle-orm'
+import { count, eq, isNotNull, lt, ne, or } from 'drizzle-orm'
 import type { LociDrizzleDatabase } from './drizzle-database.js'
 import {
   clearDataReceipts,
@@ -32,25 +32,6 @@ export function createClearDataDatabase(sqlite: DatabaseSync, db: LociDrizzleDat
           db.delete(documentSources).run()
         } else {
           const now = new Date().toISOString()
-          // 旧审查库以已有文档为白名单，清空前把曾批准的 URL 保留下来。
-          const reviewed = db
-            .select({ sourceId: documents.sourceId, url: documents.url })
-            .from(documents)
-            .innerJoin(documentSources, eq(documents.sourceId, documentSources.id))
-            .where(
-              and(
-                eq(documentSources.discoveryMode, 'agent_review'),
-                eq(documentSources.sourceType, 'local'),
-                eq(documents.manual, 0)
-              )
-            )
-            .all()
-          for (const target of reviewed) {
-            db.insert(explicitPageTargets)
-              .values({ ...target, status: 'pending', createdAt: now, updatedAt: now })
-              .onConflictDoNothing()
-              .run()
-          }
           db.delete(documents).run()
           db.update(explicitPageTargets)
             .set({ status: 'pending', lastCrawledAt: null, lastError: null, updatedAt: now })

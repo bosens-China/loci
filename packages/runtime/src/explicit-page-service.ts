@@ -24,6 +24,13 @@ export {
 import { crawlRequestKey } from './crawl-task-coordinator.js'
 import type { LociDatabase, SourceConfig } from './database.js'
 import type { ExplicitPageWriteResult } from './explicit-page-database.js'
+import { handleOpenApiHashExplicitFetch } from './explicit-page-openapi.js'
+import {
+  addInvalidProgress,
+  reportInvalidPages,
+  resultFromRecentInvalidRun,
+  resultFromRecentTargets
+} from './explicit-page-helpers.js'
 import { waitForCrawlLockRelease, waitForExternalCrawl } from './external-crawl.js'
 import {
   CrawlCancelledError,
@@ -60,6 +67,42 @@ export async function runExplicitPageFetch(
   const source = options.database.getSourceConfig(sourceId)
   if (source.kind !== 'web') {
     throw new Error('指定页面抓取仅支持本地网页文档源')
+  }
+  // 优先拦截 Knife4j/Swagger/Loci hash 深链，在库锁与单事务内增量映射接口与依赖模型闭包。
+  const openApiResolved = await handleOpenApiHashExplicitFetch({
+    database: options.database,
+    dataDir: options.dataDir,
+    owner: options.owner,
+    detached: options.detached,
+    activePages: options.activePages,
+    sourceId,
+    source,
+    requestedUrls,
+    signal,
+    onProgress
+  })
+  if (openApiResolved) {
+    const remainingUrls = requestedUrls.filter((url) => !openApiResolved.handledUrls.has(url))
+    if (!remainingUrls.length) {
+      return {
+        runId: openApiResolved.runId,
+        items: openApiResolved.items,
+        progress: openApiResolved.progress
+      }
+    }
+    const rest = await runExplicitPageFetch(
+      options,
+      sourceId,
+      remainingUrls,
+      onBrowserMissing,
+      signal,
+      (p) => onProgress?.(mergeCrawlProgress(openApiResolved.progress, p))
+    )
+    return {
+      runId: rest.runId ?? openApiResolved.runId,
+      items: [...openApiResolved.items, ...rest.items],
+      progress: mergeCrawlProgress(openApiResolved.progress, rest.progress)
+    }
   }
   const checked = classifyExplicitPageUrls({
     urls: requestedUrls,
@@ -244,93 +287,6 @@ async function acquireAndFetch(
   } finally {
     options.activePages?.delete(sourceId)
     lock.release()
-  }
-}
-
-function reportInvalidPages(
-  items: readonly ExplicitPageWriteResult[],
-  total: number,
-  onProgress?: (progress: CrawlProgress) => void
-): void {
-  items.forEach((item, index) =>
-    onProgress?.({
-      queued: total,
-      processed: index + 1,
-      succeeded: 0,
-      failed: index + 1,
-      limitReached: false,
-      node: { id: item.url, url: item.url, title: item.url, status: 'failed' }
-    })
-  )
-}
-
-function resultFromRecentInvalidRun(
-  database: LociDatabase,
-  sourceId: string,
-  requestKey: string,
-  requestedAt: string
-): ExplicitPageFetchResult | undefined {
-  const latest = database.getLatestCrawlRun(sourceId)
-  if (
-    !latest ||
-    latest.requestKey !== requestKey ||
-    !latest.startedAt ||
-    latest.startedAt < requestedAt
-  )
-    return undefined
-  return {
-    runId: latest.id,
-    items: [],
-    progress: emptyCrawlProgress()
-  }
-}
-
-function resultFromRecentTargets(
-  database: LociDatabase,
-  sourceId: string,
-  urls: readonly string[],
-  requestedAt: string
-): ExplicitPageFetchResult | undefined {
-  const targets = new Map(
-    database.listExplicitPageTargets(sourceId).map((item) => [item.url, item])
-  )
-  const selected = urls.map((url) => targets.get(url))
-  if (selected.some((target) => !target?.lastCrawledAt || target.lastCrawledAt < requestedAt)) {
-    return undefined
-  }
-  const items: ExplicitPageWriteResult[] = selected.map((target, index) => ({
-    url: urls[index] ?? '',
-    status:
-      target?.status === 'missing'
-        ? 'missing'
-        : target?.status === 'failed'
-          ? 'failed'
-          : 'unchanged',
-    ...(target?.lastError ? { message: target.lastError } : {})
-  }))
-  return {
-    runId: database.listCrawlHistory(sourceId)[0]?.id ?? '',
-    items,
-    progress: targetProgress(items)
-  }
-}
-
-function targetProgress(items: readonly ExplicitPageWriteResult[]): CrawlProgress {
-  return {
-    queued: items.length,
-    processed: items.length,
-    succeeded: items.filter((item) => !['missing', 'failed'].includes(item.status)).length,
-    failed: items.filter((item) => ['missing', 'failed'].includes(item.status)).length,
-    limitReached: false
-  }
-}
-
-function addInvalidProgress(progress: CrawlProgress, count: number): CrawlProgress {
-  return {
-    ...progress,
-    queued: progress.queued + count,
-    processed: progress.processed + count,
-    failed: progress.failed + count
   }
 }
 

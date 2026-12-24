@@ -6,7 +6,7 @@ import {
   DEFAULT_LIBRARY_VERSION
 } from '@loci/shared'
 
-export const LOCI_SCHEMA_VERSION = 23
+export const LOCI_SCHEMA_VERSION = 25
 export const CATEGORY_COLUMN = `TEXT NOT NULL DEFAULT '${DEFAULT_LIBRARY_CATEGORY}' CHECK (trim(category) <> '') REFERENCES categories(name)`
 export const VERSION_COLUMN = `TEXT NOT NULL DEFAULT '${DEFAULT_LIBRARY_VERSION}' CHECK (trim(version) <> '')`
 
@@ -48,6 +48,7 @@ export const LOCI_DATABASE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS document_sources (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    auto_name INTEGER NOT NULL DEFAULT 0 CHECK (auto_name IN (0, 1)),
     category ${CATEGORY_COLUMN},
     version ${VERSION_COLUMN},
     first_url TEXT NOT NULL,
@@ -55,8 +56,8 @@ export const LOCI_DATABASE_SCHEMA = `
     fetch_mode TEXT NOT NULL CHECK (fetch_mode IN ('auto', 'http', 'browser')),
     page_limit INTEGER NOT NULL DEFAULT ${DOCUMENT_SOURCE_DEFAULTS.pageLimit} CHECK (page_limit BETWEEN ${DOCUMENT_SOURCE_LIMITS.pageLimit.min} AND ${DOCUMENT_SOURCE_LIMITS.pageLimit.max}),
     scope_path TEXT NOT NULL DEFAULT '${DOCUMENT_SOURCE_DEFAULTS.scopePath}',
+    include_paths TEXT,
     exclude_path_pattern TEXT,
-    schedule TEXT,
     http_concurrency INTEGER CHECK (http_concurrency IS NULL OR http_concurrency BETWEEN ${DOCUMENT_SOURCE_LIMITS.concurrency.min} AND ${DOCUMENT_SOURCE_LIMITS.concurrency.max}),
     browser_concurrency INTEGER CHECK (browser_concurrency IS NULL OR browser_concurrency BETWEEN ${DOCUMENT_SOURCE_LIMITS.concurrency.min} AND ${DOCUMENT_SOURCE_LIMITS.concurrency.max}),
     icon_url TEXT,
@@ -69,14 +70,7 @@ export const LOCI_DATABASE_SCHEMA = `
     github_blocked_revision TEXT,
     github_blocked_limit_kind TEXT CHECK (github_blocked_limit_kind IS NULL OR github_blocked_limit_kind IN ('archive', 'markdown')),
     github_blocked_limit_bytes INTEGER,
-    discovery_mode TEXT NOT NULL DEFAULT 'site' CHECK (discovery_mode IN ('site', 'agent_review')),
     resolved_discovery TEXT CHECK (resolved_discovery IS NULL OR resolved_discovery IN ('github', 'llms', 'openapi', 'pages')),
-    review_goal TEXT,
-    source_type TEXT NOT NULL DEFAULT 'local' CHECK (source_type IN ('local', 'cloud')),
-    cloud_server_url TEXT,
-    cloud_library_id TEXT,
-    cloud_revision TEXT,
-    cloud_auto_sync INTEGER NOT NULL DEFAULT 0 CHECK (cloud_auto_sync IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   ) STRICT;

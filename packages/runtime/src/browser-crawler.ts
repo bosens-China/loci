@@ -206,7 +206,8 @@ export async function runBrowserCommand(
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.execPath, [cliFile, ...args], {
       stdio: onProgress ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersPath }
+      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersPath },
+      windowsHide: true
     })
     let aborted = false
     let killTimer: NodeJS.Timeout | undefined

@@ -13,24 +13,18 @@ function normalizeSource(source: LociBackup['data']['sources'][number]) {
     ...source,
     document_kind: source.document_kind ?? (repository ? 'github' : 'web'),
     source_identity:
-      source.source_type === 'cloud'
-        ? (source.source_identity ?? null)
-        : source.source_identity?.trim() ||
-          (repository
-            ? formatGithubSourceIdentity(repository, source.scope_path ?? '/')
-            : createWebSourceIdentity(source.hostname, source.scope_path ?? '/')),
+      source.source_identity?.trim() ||
+      (repository
+        ? formatGithubSourceIdentity(repository, source.scope_path ?? '/')
+        : createWebSourceIdentity(source.hostname, source.scope_path ?? '/')),
     category: source.category?.trim() || DEFAULT_LIBRARY_CATEGORY,
     version: source.version?.trim() || DEFAULT_LIBRARY_VERSION
   }
 }
 
-/** 匹配键与两类来源各自的唯一约束一致。 */
-function sourceKey(
-  type: 'local' | 'cloud',
-  local: [string | null, string],
-  snapshot: [string | null | undefined, string | null | undefined]
-): string {
-  return JSON.stringify([type, ...(type === 'local' ? local : snapshot)])
+/** 匹配键与文档库唯一约束 (source_identity, version) 一致。 */
+function sourceKey(identity: string | null, version: string): string {
+  return JSON.stringify([identity, version])
 }
 
 /** 先用完整快照计算所有匹配项，避免新恢复的库在同一批次中被再次删除。调用方持有写事务。 */
@@ -51,11 +45,7 @@ export function prepareBackupImport(
   const incomingIds = new Set(sources.map((source) => source.id))
   const incomingKeys = new Map<string, string[]>()
   for (const source of sources) {
-    const key = sourceKey(
-      source.source_type ?? 'local',
-      [source.source_identity, source.version],
-      [source.cloud_server_url, source.cloud_library_id]
-    )
+    const key = sourceKey(source.source_identity, source.version)
     const ids = incomingKeys.get(key) ?? []
     ids.push(source.id)
     incomingKeys.set(key, ids)
@@ -63,21 +53,15 @@ export function prepareBackupImport(
   const local = db
     .select({
       id: documentSources.id,
-      type: documentSources.sourceType,
       identity: documentSources.sourceIdentity,
-      version: documentSources.version,
-      server: documentSources.cloudServerUrl,
-      library: documentSources.cloudLibraryId
+      version: documentSources.version
     })
     .from(documentSources)
     .all()
   const matchedIds: string[] = []
   const replaced = new Set<string>()
   for (const row of local) {
-    const matching =
-      incomingKeys.get(
-        sourceKey(row.type, [row.identity, row.version], [row.server, row.library])
-      ) ?? []
+    const matching = incomingKeys.get(sourceKey(row.identity, row.version)) ?? []
     const sameId = incomingIds.has(row.id)
     if (sameId || matching.length) matchedIds.push(row.id)
     if (sameId) replaced.add(row.id)

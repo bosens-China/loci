@@ -26,36 +26,22 @@ function add(db: LociDatabase, version: string, category: string, word: string) 
   return source.id
 }
 
-it('旧版只读快照按远端身份更新，保留同源可写库及索引', async () => {
+it('合并备份时按 source_identity 与 version 覆盖匹配库，保留其他版本与分类', async () => {
   const db = createDatabase(':memory:')
   try {
     const local = add(db, 'latest', '团队', 'localnote')
+    const v18 = add(db, 'v18', '团队', 'v18note')
     const backup = db.exportBackup({ libraryIds: [local] })
     const source = backup.data.sources[0]!
-    const restore = async (id: string, sourceIdentity: string | null) => {
-      backup.data.sources = [
-        {
-          ...source,
-          id,
-          source_type: 'cloud',
-          cloud_server_url: 'https://archive.test',
-          cloud_library_id: 'old-library',
-          cloud_revision: id,
-          source_identity: sourceIdentity
-        }
-      ]
-      backup.data.documents = []
-      backup.data.explicitPageTargets = []
-      backup.data.crawlRuns = []
-      return db.importBackupArchive(await createBackupArchive(backup, 18))
-    }
-    expect(await restore('first-snapshot', null)).toMatchObject({ replacedLibraries: 0 })
-    expect(await restore('new-snapshot', source.source_identity ?? null)).toMatchObject({
-      replacedLibraries: 1
-    })
-    expect(db.hasSource('first-snapshot')).toBe(false)
-    expect(db.getSource('new-snapshot').readOnly).toBe(true)
-    expect(db.searchDocuments('localnote')).toMatchObject([{ sourceId: local }])
+    backup.data.sources = [{ ...source, id: 'replacement-latest' }]
+    backup.data.documents = []
+    backup.data.explicitPageTargets = []
+    backup.data.crawlRuns = []
+    const summary = await db.importBackupArchive(await createBackupArchive(backup, 25))
+    expect(summary).toMatchObject({ replacedLibraries: 1 })
+    expect(db.hasSource(local)).toBe(false)
+    expect(db.hasSource('replacement-latest')).toBe(true)
+    expect(db.searchDocuments('v18note')).toMatchObject([{ sourceId: v18 }])
     expect(db.listSources()).toHaveLength(2)
   } finally {
     db.close()

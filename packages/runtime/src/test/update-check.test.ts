@@ -107,7 +107,7 @@ describe('update-check', () => {
     expect(r2).toMatchObject({ currentVersion: '4.0.0', updateAvailable: false })
   })
 
-  it('后台检查完成后节流，并兼容旧版 checkedOn 字段', async () => {
+  it('后台检查完成后节流', async () => {
     const cacheDir = makeTempDir()
     const now = Date.UTC(2026, 10, 27, 9, 0, 0)
 
@@ -119,12 +119,6 @@ describe('update-check', () => {
       fetcher: async () => Response.json({ version: '3.4.0' })
     })
     expect(isUpdateCheckDue({ cacheDir, now: now + 1000 })).toBe(false)
-
-    const legacyDir = makeTempDir()
-    const todayDate = new Date(now)
-    const today = `${todayDate.getFullYear()}-${String(todayDate.getMonth() + 1).padStart(2, '0')}-${String(todayDate.getDate()).padStart(2, '0')}`
-    writeUpdateCache({ checkedOn: today, latestVersion: '3.1.0' }, legacyDir)
-    expect(isUpdateCheckDue({ cacheDir: legacyDir, now })).toBe(false)
   })
 
   it('识别禁用自动检查的环境变量', () => {

@@ -1,6 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ExplicitPageResult } from '@loci/core'
-import type { ExplicitPageWriteResult, ExplicitPageWriteStatus, CrawlProgress } from '@loci/shared'
+import {
+  cleanAutoSourceTitle,
+  type CrawlProgress,
+  type ExplicitPageWriteResult,
+  type ExplicitPageWriteStatus
+} from '@loci/shared'
 import { finishCrawlRunRecord } from './crawl-history-database.js'
 import { eq } from 'drizzle-orm'
 import {
@@ -102,7 +107,7 @@ export function createExplicitPageDatabase(
         database
           .prepare(
             `UPDATE document_sources SET fetch_mode = ?, icon_url = COALESCE(?, icon_url), updated_at = ?
-             WHERE id = ? AND source_type = 'local'`
+             WHERE id = ?`
           )
           .run(fetchMode, iconUrl, new Date().toISOString(), sourceId)
         if (
@@ -133,7 +138,7 @@ export function commitExplicitPageResults(
     `UPDATE explicit_page_targets SET status = ?, last_crawled_at = ?, last_error = ?, updated_at = ?
      WHERE source_id = ? AND url = ?`
   )
-  return results.map((result) => {
+  const written: ExplicitPageWriteResult[] = results.map((result) => {
     const now = new Date().toISOString()
     const existing = readDocument.get(sourceId, result.url) as unknown as
       DocumentSnapshot | undefined
@@ -155,6 +160,29 @@ export function commitExplicitPageResults(
     updateTarget.run('failed', now, message, now, sourceId, result.url)
     return { url: result.url, status: 'failed', message }
   })
+  backfillAutoSourceName(database, sourceId, results)
+  return written
+}
+
+/** 仅当库名仍为自动派生值（auto_name = 1）时，用首个成功抓取页面的标题回填。 */
+function backfillAutoSourceName(
+  database: DatabaseSync,
+  sourceId: string,
+  results: readonly ExplicitPageResult[]
+): void {
+  const source = database
+    .prepare('SELECT hostname, auto_name FROM document_sources WHERE id = ?')
+    .get(sourceId) as unknown as { hostname: string; auto_name: number } | undefined
+  if (!source || source.auto_name !== 1) return
+  for (const result of results) {
+    if (result.status !== 'fetched' || !result.document?.title) continue
+    const cleaned = cleanAutoSourceTitle(result.document.title)
+    if (!cleaned || cleaned.toLowerCase() === source.hostname.toLowerCase()) continue
+    database
+      .prepare('UPDATE document_sources SET name = ?, auto_name = 0, updated_at = ? WHERE id = ?')
+      .run(cleaned.slice(0, 100), new Date().toISOString(), sourceId)
+    return
+  }
 }
 
 interface DocumentSnapshot {
