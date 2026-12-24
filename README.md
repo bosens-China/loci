@@ -43,11 +43,11 @@ Loci 的 AI 接入采用 [AgentWeave](https://github.com/bosens-China/AgentWeave
 
 ### 3. 开始使用
 
-接入后直接向 AI 提问与当前项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会按项目依赖版本自动找库、检索原文；缺库时先探测文档站点或 GitHub 仓库的目录分布并按需收录，无需手动安装浏览器或调节爬虫参数。
+接入后直接向 AI 提问与当前项目依赖相关的问题即可，也可以显式提及 `use-loci` Skill。AI 会按项目依赖版本自动找库、检索原文；缺库时支持自动识别 GitHub 仓库、`llms.txt`、Sitemap、普通网页及 OpenAPI/Swagger（含网页子路径 URL 与 GitHub `/tree/<ref>/<subpath>` 自动收敛），先用 `loci inspect <url>` 探测标题、分组、OpenAPI Tag 与候选条目，再用声明式 `--select` 白名单或可重复 `--exclude <路径或正则>`（`--clear-exclude` 清空）执行 `loci fetch` 收录；OpenAPI 或中小规模站点推荐直接加 `--wait --json` 一步到位（无需手写编码正则、手动安装浏览器或调节爬虫参数）。
 
 ## 本机 Web UI
 
-运行以下命令在浏览器中打开本地阅读界面（默认 `http://127.0.0.1:4520`），聚焦文档库浏览、全文检索、Markdown 阅读与轻量整理，同时可查看抓取进度、模型状态与各客户端的接入状态：
+运行以下命令在浏览器中打开本地**查看与修订**工作台（默认 `http://127.0.0.1:4520`），聚焦文档库浏览、全文检索、Markdown 阅读、正文与小节修订及库信息编辑；文档来源的发现、筛选与新增抓取统一由 AI Agent / CLI 完成：
 
 ```bash
 loci ui
