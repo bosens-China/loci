@@ -28,7 +28,7 @@ interface MutationInput {
   client: AgentClient
 }
 
-/** 展示 5 款主流 AI 编程助手的 AgentWeave 插件接入状态与旧版清理入口。 */
+/** 展示 5 款主流 AI 编程助手的 AgentWeave 插件接入状态。 */
 export function AgentsPage(): React.JSX.Element {
   const { message } = App.useApp()
   const queryClient = useQueryClient()
@@ -58,7 +58,7 @@ export function AgentsPage(): React.JSX.Element {
     <div className="px-6 py-6 sm:px-8 sm:py-8">
       <PageHeader
         title="Agent 接入"
-        description="将 Loci 文档检索能力一键接入主流 AI 编程助手，所有配置仅保存在本机。"
+        description="将 Loci 文档采集与检索能力接入主流 AI 编程助手，所有配置仅保存在本机。"
         action={
           <Button
             icon={<ReloadOutlined />}
@@ -143,7 +143,7 @@ function AgentCard({ status, pending, onSetup, onRemove }: AgentCardProps): Reac
   const isInstalled = status.status === 'installed'
   const isUpdate = isInstalled || status.status === 'outdated'
   const removable = canRemoveAgentIntegration(status)
-  const hasDetails = status.legacyPending || status.warnings.length > 0 || status.paths.length > 0
+  const hasDetails = status.warnings.length > 0 || status.paths.length > 0
 
   return (
     <Card
@@ -187,7 +187,7 @@ function AgentCard({ status, pending, onSetup, onRemove }: AgentCardProps): Reac
           </Button>
           <Popconfirm
             title={`移除 ${status.label} 的 Loci 接入？`}
-            description="将卸载 Loci 插件并清理遗留的旧版规则和 Skill。"
+            description="将卸载 Loci 插件。"
             okText="确认移除"
             cancelText="取消"
             okButtonProps={{ danger: true }}
@@ -209,20 +209,6 @@ function AgentCard({ status, pending, onSetup, onRemove }: AgentCardProps): Reac
 
       {hasDetails && (
         <div className="mt-3 space-y-2.5 border-t border-[var(--ant-color-border-secondary)] pt-3">
-          {status.legacyPending && (
-            <Alert
-              type="info"
-              showIcon
-              title="检测到旧版 Loci 规则或 Skill，一键接入时会自动清理旧版规则和 Skill"
-              description={
-                status.legacyPaths.length > 0 ? (
-                  <div className="font-mono text-xs break-all">
-                    {status.legacyPaths.join(' · ')}
-                  </div>
-                ) : undefined
-              }
-            />
-          )}
           {status.warnings.length > 0 && (
             <Alert
               type="warning"

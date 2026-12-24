@@ -70,8 +70,7 @@ export function summarizeAgentStatuses(list: readonly AgentIntegrationStatus[]):
     if (
       item.status === 'outdated' ||
       item.status === 'attention' ||
-      item.status === 'unavailable' ||
-      item.legacyPending
+      item.status === 'unavailable'
     ) {
       attentionCount += 1
     }
@@ -79,14 +78,9 @@ export function summarizeAgentStatuses(list: readonly AgentIntegrationStatus[]):
   return { installedCount, attentionCount }
 }
 
-/** 判断指定客户端是否存在已安装插件或待清理的旧版接入配置。 */
+/** 判断指定客户端是否存在可移除的已安装插件。 */
 export function canRemoveAgentIntegration(status: AgentIntegrationStatus): boolean {
-  return (
-    status.status === 'installed' ||
-    status.status === 'outdated' ||
-    status.paths.length > 0 ||
-    status.legacyPending
-  )
+  return status.status === 'installed' || status.status === 'outdated' || status.paths.length > 0
 }
 
 /** 结合按钮意图与最终接入状态推导用户提示类型；非阻塞上游 warnings 不覆盖已成功状态。 */

@@ -8,12 +8,7 @@ const SECONDARY_ROUTE_LABELS: Readonly<Record<Exclude<ActiveNavRoute, '/document
 
 /** 解析当前路径对应的主导航高亮 Key。 */
 export function resolveActiveMenuKey(pathname: string): ActiveNavRoute {
-  if (
-    pathname === '/' ||
-    pathname.startsWith('/documents') ||
-    pathname.startsWith('/library') ||
-    pathname.startsWith('/sources')
-  ) {
+  if (pathname === '/' || pathname.startsWith('/documents')) {
     return '/documents'
   }
   for (const route of ['/agents', '/settings'] as const) {

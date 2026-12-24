@@ -6,16 +6,11 @@ import {
 } from '@/pages/agent-integration-state'
 
 describe('Agent 接入操作状态', () => {
-  it('正确判断是否存在可移除的插件或旧版配置', () => {
+  it('正确判断是否存在可移除的插件配置', () => {
     expect(canRemoveAgentIntegration(createStatus({ status: 'installed' }))).toBe(true)
     expect(canRemoveAgentIntegration(createStatus({ status: 'outdated' }))).toBe(true)
     expect(
       canRemoveAgentIntegration(createStatus({ status: 'missing', paths: ['/tmp/loci'] }))
-    ).toBe(true)
-    expect(
-      canRemoveAgentIntegration(
-        createStatus({ status: 'unavailable', legacyPending: true, legacyPaths: ['/tmp/old'] })
-      )
     ).toBe(true)
     expect(canRemoveAgentIntegration(createStatus({ status: 'missing' }))).toBe(false)
     expect(canRemoveAgentIntegration(createStatus({ status: 'unavailable' }))).toBe(false)
@@ -127,7 +122,7 @@ describe('Agent 接入操作状态', () => {
           action: 'remove',
           changed: true,
           status: createStatus({ status: 'attention' }),
-          warnings: ['未清理标记不匹配的旧规则']
+          warnings: ['插件卸载后仍有异常状态']
         }),
         'remove'
       )
@@ -143,8 +138,6 @@ function createStatus(overrides: Partial<AgentIntegrationStatus> = {}): AgentInt
     cliAvailable: true,
     status: 'installed',
     paths: [],
-    legacyPending: false,
-    legacyPaths: [],
     warnings: [],
     message: null,
     ...overrides
@@ -158,7 +151,6 @@ function createResult(
     action: 'setup',
     changed: true,
     status: createStatus(),
-    legacyCleaned: [],
     warnings: [],
     ...overrides
   }

@@ -7,7 +7,7 @@ import { LibraryBrowserWorkspace } from '@/pages/documents/LibraryBrowserWorkspa
 import { LocalLibraryCards } from '@/pages/documents/LocalLibraryCards'
 import { useDocumentRoute } from '@/pages/documents/use-document-route'
 
-/** 知识管理主页面：文档库概览看板、卡片列表管理与目录阅读工作台。 */
+/** 文档库主页面：文档书架浏览与目录阅读编辑工作台。 */
 export function DocumentsPage(): React.JSX.Element {
   const { state, selectSource, selectDocument, forgetDocument } = useDocumentRoute()
 
@@ -39,7 +39,6 @@ export function DocumentsPage(): React.JSX.Element {
           title={selected.name}
           category={selected.category}
           version={selected.version}
-          readOnly={selected.readOnly}
           isCrawling={selectedCrawl?.status === 'running'}
           versionOptions={versionSiblings}
           fileId={state.documentId}

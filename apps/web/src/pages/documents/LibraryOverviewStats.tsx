@@ -8,7 +8,7 @@ interface LibraryOverviewStatsProps {
   github: number
 }
 
-/** 知识管理概览指标条：位于白色内容面板内，使用单一分栏容器避免卡片嵌套。 */
+/** 文档库概览指标条：位于白色内容面板内，使用单一分栏容器避免卡片嵌套。 */
 export function LibraryOverviewStats(props: LibraryOverviewStatsProps): React.JSX.Element {
   const items = [
     {

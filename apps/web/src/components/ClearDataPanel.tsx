@@ -26,7 +26,7 @@ export function ClearDataPanel(): React.JSX.Element {
       modal.confirm({
         title: documentsOnly ? '清空全部文档？' : '清空全部文档库？',
         content: documentsOnly
-          ? `将删除 ${libraries} 个库中的 ${documents} 篇文档及索引，包括手工文档和旧只读快照的正文。文档库和设置会保留。`
+          ? `将删除 ${libraries} 个库中的 ${documents} 篇文档及索引，包括手工文档的正文。文档库和设置会保留。`
           : `将删除 ${libraries} 个文档库、${documents} 篇文档及索引、抓取记录和指定页面。分类和全局设置会保留。`,
         okText: documentsOnly ? '清空文档' : '清空全部文档库',
         okButtonProps: { danger: true },
@@ -41,7 +41,7 @@ export function ClearDataPanel(): React.JSX.Element {
   return (
     <Card title="清空本地数据">
       <Typography.Paragraph type="secondary">
-        可仅清空文档，也可删除所有文档库。手工内容和旧只读快照可先导出备份。
+        可仅清空文档，也可删除所有文档库。手工内容可先导出备份。
       </Typography.Paragraph>
       <Space wrap>
         <Button danger disabled={busy} onClick={() => preview.mutate('documents')}>

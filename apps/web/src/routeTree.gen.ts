@@ -14,9 +14,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app.index'
 import { Route as AppAgentsRouteImport } from './routes/_app.agents'
 import { Route as AppDocumentsRouteImport } from './routes/_app.documents'
-import { Route as AppLibraryRouteImport } from './routes/_app.library'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
-import { Route as AppSourcesRouteImport } from './routes/_app.sources'
 
 const SplatRoute = SplatRouteImport.update({
   id: '/$',
@@ -42,19 +40,9 @@ const AppDocumentsRoute = AppDocumentsRouteImport.update({
   path: '/documents',
   getParentRoute: () => AppRoute,
 } as any)
-const AppLibraryRoute = AppLibraryRouteImport.update({
-  id: '/library',
-  path: '/library',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppSourcesRoute = AppSourcesRouteImport.update({
-  id: '/sources',
-  path: '/sources',
   getParentRoute: () => AppRoute,
 } as any)
 
@@ -63,17 +51,13 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/agents': typeof AppAgentsRoute
   '/documents': typeof AppDocumentsRoute
-  '/library': typeof AppLibraryRoute
   '/settings': typeof AppSettingsRoute
-  '/sources': typeof AppSourcesRoute
 }
 export interface FileRoutesByTo {
   '/$': typeof SplatRoute
   '/agents': typeof AppAgentsRoute
   '/documents': typeof AppDocumentsRoute
-  '/library': typeof AppLibraryRoute
   '/settings': typeof AppSettingsRoute
-  '/sources': typeof AppSourcesRoute
   '/': typeof AppIndexRoute
 }
 export interface FileRoutesById {
@@ -82,39 +66,21 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/_app/agents': typeof AppAgentsRoute
   '/_app/documents': typeof AppDocumentsRoute
-  '/_app/library': typeof AppLibraryRoute
   '/_app/settings': typeof AppSettingsRoute
-  '/_app/sources': typeof AppSourcesRoute
   '/_app/': typeof AppIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths:
-    | '/$'
-    | '/'
-    | '/agents'
-    | '/documents'
-    | '/library'
-    | '/settings'
-    | '/sources'
+  fullPaths: '/$' | '/' | '/agents' | '/documents' | '/settings'
   fileRoutesByTo: FileRoutesByTo
-  to:
-    | '/$'
-    | '/agents'
-    | '/documents'
-    | '/library'
-    | '/settings'
-    | '/sources'
-    | '/'
+  to: '/$' | '/agents' | '/documents' | '/settings' | '/'
   id:
     | '__root__'
     | '/$'
     | '/_app'
     | '/_app/agents'
     | '/_app/documents'
-    | '/_app/library'
     | '/_app/settings'
-    | '/_app/sources'
     | '/_app/'
   fileRoutesById: FileRoutesById
 }
@@ -160,25 +126,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDocumentsRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/library': {
-      id: '/_app/library'
-      path: '/library'
-      fullPath: '/library'
-      preLoaderRoute: typeof AppLibraryRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/settings': {
       id: '/_app/settings'
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AppSettingsRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/sources': {
-      id: '/_app/sources'
-      path: '/sources'
-      fullPath: '/sources'
-      preLoaderRoute: typeof AppSourcesRouteImport
       parentRoute: typeof AppRoute
     }
   }
@@ -187,18 +139,14 @@ declare module '@tanstack/react-router' {
 interface AppRouteChildren {
   AppAgentsRoute: typeof AppAgentsRoute
   AppDocumentsRoute: typeof AppDocumentsRoute
-  AppLibraryRoute: typeof AppLibraryRoute
   AppSettingsRoute: typeof AppSettingsRoute
-  AppSourcesRoute: typeof AppSourcesRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppAgentsRoute: AppAgentsRoute,
   AppDocumentsRoute: AppDocumentsRoute,
-  AppLibraryRoute: AppLibraryRoute,
   AppSettingsRoute: AppSettingsRoute,
-  AppSourcesRoute: AppSourcesRoute,
   AppIndexRoute: AppIndexRoute,
 }
 

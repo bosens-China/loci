@@ -7,6 +7,7 @@ import {
   FolderOpenOutlined,
   FolderOutlined,
   ReloadOutlined,
+  StopOutlined,
   SyncOutlined
 } from '@ant-design/icons'
 import type { DataNode } from 'antd/es/tree'
@@ -14,7 +15,7 @@ import type { DocumentRecord, LibrarySummary, UrlTreeNode } from '@loci/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { App, Button, Empty, Input, Select, Skeleton, Space, Tag, Tree, Typography } from 'antd'
 import { deleteLibraryDocuments, getLibraryTree, readDocuments } from '@/api/documents'
-import { syncLibrary } from '@/api/libraries'
+import { cancelLibraryCrawl, syncLibrary } from '@/api/libraries'
 import { useRawLayout } from '@/components/shell/ShellLayoutContext'
 import { invalidateLibraryDocumentQueries } from './document-edit-form'
 import { useLibraryDocument } from './use-library-document'
@@ -33,7 +34,6 @@ export interface LibraryBrowserWorkspaceProps {
   title: string
   category?: string
   version?: string
-  readOnly?: boolean
   isCrawling?: boolean
   versionOptions?: LibrarySummary[]
   fileId?: string
@@ -82,13 +82,21 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
     enabled: isMultiReading
   })
 
-  // 快捷全量同步：启动后台抓取后刷新抓取状态以进入高频轮询，待任务收口自动失效目录树与正文
+  // 快捷刷新与取消抓取
   const syncMutation = useMutation({
     mutationFn: () => syncLibrary(props.libraryId),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['library-crawl-statuses'] })
       void client.invalidateQueries({ queryKey: ['libraries'] })
       void message.success('已触发更新抓取')
+    },
+    onError: (err: Error) => void message.error(err.message)
+  })
+  const cancelMutation = useMutation({
+    mutationFn: () => cancelLibraryCrawl(props.libraryId),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['library-crawl-statuses'] })
+      void message.info('已请求取消抓取')
     },
     onError: (err: Error) => void message.error(err.message)
   })
@@ -179,33 +187,20 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
                 </Tag>
               )
             )}
-            {props.readOnly && (
-              <Tag variant="filled" className="m-0! shrink-0">
-                只读快照
-              </Tag>
-            )}
           </div>
         </div>
 
         <Space size={8} className="shrink-0">
-          {!props.readOnly && (
-            <>
-              <Button
-                icon={<FileAddOutlined />}
-                type="primary"
-                onClick={() => setEditingDoc('new')}
-              >
-                新建文档
-              </Button>
-              <Button
-                icon={<SyncOutlined />}
-                loading={syncMutation.isPending || props.isCrawling}
-                onClick={() => syncMutation.mutate()}
-              >
-                重新抓取
-              </Button>
-            </>
-          )}
+          <Button icon={<FileAddOutlined />} type="primary" onClick={() => setEditingDoc('new')}>
+            新建文档
+          </Button>
+          <Button
+            icon={props.isCrawling ? <StopOutlined /> : <SyncOutlined />}
+            loading={props.isCrawling ? cancelMutation.isPending : syncMutation.isPending}
+            onClick={() => (props.isCrawling ? cancelMutation.mutate() : syncMutation.mutate())}
+          >
+            {props.isCrawling ? '取消抓取' : '刷新文档'}
+          </Button>
           <Button
             icon={<ReloadOutlined />}
             aria-label="刷新目录与正文"
@@ -326,40 +321,28 @@ export function LibraryBrowserWorkspace(props: LibraryBrowserWorkspaceProps): Re
               else void singleDocQuery.refetch()
             }}
             onExitMultiSelect={isMultiReading ? exitMultiSelect : undefined}
-            onEditDoc={
-              props.readOnly
-                ? undefined
-                : () => singleDocQuery.data && setEditingDoc(singleDocQuery.data)
-            }
-            onManageSections={
-              props.readOnly
-                ? undefined
-                : () => singleDocQuery.data && setSectionsDoc(singleDocQuery.data)
-            }
-            onDeleteDoc={props.readOnly ? undefined : (id) => deleteDocMutation.mutateAsync(id)}
+            onEditDoc={() => singleDocQuery.data && setEditingDoc(singleDocQuery.data)}
+            onManageSections={() => singleDocQuery.data && setSectionsDoc(singleDocQuery.data)}
+            onDeleteDoc={(id) => deleteDocMutation.mutateAsync(id)}
             isDeletingDoc={deleteDocMutation.isPending}
           />
         </main>
       </div>
 
-      {!props.readOnly && (
-        <>
-          <DocumentEditModal
-            libraryId={props.libraryId}
-            editingDoc={editingDoc}
-            onClose={() => setEditingDoc(null)}
-            onSuccess={(saved) => props.onSelectFile(saved.sourceId, saved.id)}
-          />
-          <DocumentSectionsModal
-            docId={sectionsDoc?.id ?? null}
-            libraryId={props.libraryId}
-            title={sectionsDoc?.title ?? ''}
-            open={Boolean(sectionsDoc)}
-            onClose={() => setSectionsDoc(null)}
-            onDocumentUpdated={() => void singleDocQuery.refetch()}
-          />
-        </>
-      )}
+      <DocumentEditModal
+        libraryId={props.libraryId}
+        editingDoc={editingDoc}
+        onClose={() => setEditingDoc(null)}
+        onSuccess={(saved) => props.onSelectFile(saved.sourceId, saved.id)}
+      />
+      <DocumentSectionsModal
+        docId={sectionsDoc?.id ?? null}
+        libraryId={props.libraryId}
+        title={sectionsDoc?.title ?? ''}
+        open={Boolean(sectionsDoc)}
+        onClose={() => setSectionsDoc(null)}
+        onDocumentUpdated={() => void singleDocQuery.refetch()}
+      />
     </div>
   )
 }

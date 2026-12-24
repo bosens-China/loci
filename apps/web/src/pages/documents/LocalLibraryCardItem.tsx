@@ -81,43 +81,33 @@ export function LocalLibraryCardItem(props: LocalLibraryCardItemProps): React.JS
 
   const isGithub = library.kind === 'github'
   const isRunning = crawlStatus?.status === 'running'
-  const isReadOnly = library.readOnly
 
-  // 底部操作统一为中性色文字按钮；旧版只读快照仅允许删除，不展示更新与配置写操作
+  // 底部操作统一为中性色文字按钮
   const rawActions = [
-    ...(!isReadOnly
-      ? [
-          isRunning ? (
-            <ActionButton
-              key="cancel"
-              disabled={selectMode}
-              icon={<StopOutlined />}
-              loading={cancelMutation.isPending}
-              onClick={() => cancelMutation.mutate()}
-            >
-              取消抓取
-            </ActionButton>
-          ) : (
-            <ActionButton
-              key="sync"
-              disabled={selectMode}
-              icon={<SyncOutlined />}
-              loading={syncMutation.isPending}
-              onClick={() => syncMutation.mutate()}
-            >
-              更新
-            </ActionButton>
-          ),
-          <ActionButton
-            key="edit"
-            disabled={selectMode}
-            icon={<EditOutlined />}
-            onClick={props.onEdit}
-          >
-            配置
-          </ActionButton>
-        ]
-      : []),
+    isRunning ? (
+      <ActionButton
+        key="cancel"
+        disabled={selectMode}
+        icon={<StopOutlined />}
+        loading={cancelMutation.isPending}
+        onClick={() => cancelMutation.mutate()}
+      >
+        取消抓取
+      </ActionButton>
+    ) : (
+      <ActionButton
+        key="sync"
+        disabled={selectMode}
+        icon={<SyncOutlined />}
+        loading={syncMutation.isPending}
+        onClick={() => syncMutation.mutate()}
+      >
+        更新
+      </ActionButton>
+    ),
+    <ActionButton key="edit" disabled={selectMode} icon={<EditOutlined />} onClick={props.onEdit}>
+      编辑信息
+    </ActionButton>,
     <Popconfirm
       key="delete"
       title={`确认删除文档库「${library.name}」？`}
@@ -194,11 +184,6 @@ export function LocalLibraryCardItem(props: LocalLibraryCardItemProps): React.JS
           页 · {library.languages?.length ? library.languages.join(', ') : '通用'}
         </Typography.Text>
         <div className="flex shrink-0 items-center gap-1">
-          {isReadOnly && (
-            <Tag variant="filled" className="m-0!">
-              只读
-            </Tag>
-          )}
           {library.category && (
             <Tag variant="filled" color="blue" className="m-0!">
               {library.category}

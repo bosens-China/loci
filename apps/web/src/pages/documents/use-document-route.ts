@@ -23,7 +23,7 @@ export function useDocumentRoute(): {
   const navigate = documentsRoute.useNavigate()
   const state = {
     sourceId: search.source ?? '',
-    documentId: search.doc ?? search.document ?? '',
+    documentId: search.doc ?? '',
     query: search.q ?? ''
   }
   const rememberedDocuments = useRef(new Map<string, string>())
@@ -38,7 +38,7 @@ export function useDocumentRoute(): {
         search: (previous) => {
           const merged = {
             sourceId: previous.source ?? '',
-            documentId: previous.doc ?? previous.document ?? '',
+            documentId: previous.doc ?? '',
             query: previous.q ?? '',
             ...next
           }

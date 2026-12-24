@@ -19,7 +19,7 @@ export const getAgentIntegration = async (client: AgentClient): Promise<AgentInt
   return data
 }
 
-/** 一键接入或更新指定 Agent（基于 AgentWeave 插件格式安装，并自动清理旧版配置）。 */
+/** 一键接入或更新指定 Agent（基于 AgentWeave 插件格式安装）。 */
 export const setupAgentIntegration = async (
   client: AgentClient
 ): Promise<AgentIntegrationActionResult> => {

@@ -1,11 +1,9 @@
 import type {
-  CreateSourceInput,
   DocumentSource,
   ForegroundCrawlState,
   LibraryCrawlStatus,
   LibraryFilters,
   LibrarySummary,
-  SourceInspection,
   UpdateSourceInput
 } from '@loci/shared'
 import { request } from './client'
@@ -20,19 +18,7 @@ export const listLibraries = async (
   return data
 }
 
-/** 获取单个文档库详情。 */
-export const getLibrary = async (id: string): Promise<LibrarySummary> => {
-  const { data } = await request.get<LibrarySummary>(`/api/libraries/${encodeURIComponent(id)}`)
-  return data
-}
-
-/** 创建新的文档库。 */
-export const createLibrary = async (input: CreateSourceInput): Promise<DocumentSource> => {
-  const { data } = await request.post<DocumentSource>('/api/libraries', input)
-  return data
-}
-
-/** 完整更新文档库配置。 */
+/** 更新文档库元信息（名称、分类、版本），其余采集字段由调用方原样保留。 */
 export const updateLibrary = async (
   id: string,
   input: UpdateSourceInput
@@ -52,17 +38,7 @@ export const deleteLibrary = async (id: string): Promise<{ deleted: boolean }> =
   return data
 }
 
-/** 探测指定 URL 的内容结构与预估页面规模。 */
-export const inspectSource = async (input: {
-  url: string
-  scopePath?: string
-  excludePathPattern?: string | null
-}): Promise<SourceInspection> => {
-  const { data } = await request.post<SourceInspection>('/api/inspect', input)
-  return data
-}
-
-/** 触发全量抓取或更新。 */
+/** 触发已有文档库的刷新抓取。 */
 export const syncLibrary = async (id: string): Promise<ForegroundCrawlState> => {
   const { data } = await request.post<ForegroundCrawlState>(
     `/api/libraries/${encodeURIComponent(id)}/sync`
@@ -70,37 +46,9 @@ export const syncLibrary = async (id: string): Promise<ForegroundCrawlState> => 
   return data
 }
 
-/** 精确抓取指定的一个或多个页面。 */
-export const fetchLibraryPages = async (
-  id: string,
-  urls: string[]
-): Promise<ForegroundCrawlState> => {
-  const { data } = await request.post<ForegroundCrawlState>(
-    `/api/libraries/${encodeURIComponent(id)}/pages`,
-    { urls }
-  )
-  return data
-}
-
-/** 查询当前服务在途的抓取任务状态。 */
-export const getLibraryCrawl = async (id: string): Promise<ForegroundCrawlState | null> => {
-  const { data } = await request.get<ForegroundCrawlState | null>(
-    `/api/libraries/${encodeURIComponent(id)}/crawl`
-  )
-  return data
-}
-
 /** 查询所有库的最新抓取记录（跨进程持久化状态）。 */
 export const listLibraryCrawlStatuses = async (): Promise<LibraryCrawlStatus[]> => {
   const { data } = await request.get<LibraryCrawlStatus[]>('/api/libraries/crawl-status')
-  return data
-}
-
-/** 查询单个库的最新抓取记录。 */
-export const getLibraryCrawlStatus = async (id: string): Promise<LibraryCrawlStatus | null> => {
-  const { data } = await request.get<LibraryCrawlStatus | null>(
-    `/api/libraries/${encodeURIComponent(id)}/crawl-status`
-  )
   return data
 }
 
