@@ -8,6 +8,7 @@ import {
   withRuntime,
   type OutputOptions
 } from '../command-runtime.js'
+import { CliError } from '../errors.js'
 import { documentSummary, library, libraryId } from '../resources.js'
 
 type Page = { offset?: number; limit?: number }
@@ -75,22 +76,43 @@ export function registerQueryCommands(program: Command): void {
             const rows = runtime
               .listLibraries(options)
               .slice(offset, end)
-              .map(({ id, name, category, version, url, pageCount, readOnly, languages }) => ({
-                id,
-                name,
-                category,
-                version,
-                url,
-                pageCount,
-                readOnly,
-                languages
-              }))
+              .map(
+                ({
+                  id,
+                  name,
+                  category,
+                  version,
+                  url,
+                  pageCount,
+                  languages,
+                  scopePath,
+                  includePaths,
+                  excludePathPattern
+                }) => ({
+                  id,
+                  name,
+                  category,
+                  version,
+                  url,
+                  pageCount,
+                  languages,
+                  ...(scopePath && scopePath !== '/' && { scopePath }),
+                  ...(includePaths?.length ? { includePaths } : {}),
+                  ...(excludePathPattern ? { excludePathPattern } : {})
+                })
+              )
             output(options, rows, (items) =>
               items
-                .map(
-                  (s) =>
-                    `${s.id}\t${s.name}\t分类 ${s.category ?? '—'}\t版本 ${s.version ?? '—'}\t${s.pageCount} 页\t${s.url}`
-                )
+                .map((s) => {
+                  const filters = [
+                    s.scopePath ? `范围 ${s.scopePath}` : '',
+                    s.includePaths?.length ? `白名单 ${s.includePaths.length} 项` : '',
+                    s.excludePathPattern ? '含排除规则' : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                  return `${s.id}\t${s.name}\t分类 ${s.category ?? '—'}\t版本 ${s.version ?? '—'}\t${s.pageCount} 页${filters ? `\t${filters}` : ''}\t${s.url}`
+                })
                 .join('\n')
             )
           }
@@ -146,7 +168,8 @@ export function registerQueryCommands(program: Command): void {
             content?: boolean
           }
       ) => {
-        if (opts.tree && opts.content) throw new Error('--content 需要普通搜索结果')
+        if (opts.tree && opts.content)
+          throw new CliError('--content 不能与 --tree 同时使用，请去掉其中一个选项', 2)
         const result = await withRuntime((r) =>
           r.searchDocumentSections({
             queries,

@@ -46,12 +46,7 @@ function resolveClientList(refs: readonly string[]): AgentClient[] {
 }
 
 function isRemovable(status: AgentIntegrationStatus): boolean {
-  return (
-    status.status === 'installed' ||
-    status.status === 'outdated' ||
-    status.paths.length > 0 ||
-    status.legacyPending
-  )
+  return status.status === 'installed' || status.status === 'outdated' || status.paths.length > 0
 }
 
 function formatClientHint(status: AgentIntegrationStatus): string {
@@ -67,9 +62,6 @@ function formatStatusLine(status: AgentIntegrationStatus): string {
 
 function formatActionText(result: AgentIntegrationActionResult): string {
   const lines = [formatStatusLine(result.status)]
-  if (result.legacyCleaned.length > 0) {
-    lines.push(`已清理旧版配置: ${result.legacyCleaned.join(', ')}`)
-  }
   for (const warning of result.warnings) {
     lines.push(`警告: ${warning}`)
   }
@@ -186,7 +178,8 @@ export function registerSetupCommand(program: Command): void {
             hint: formatClientHint(item)
           })),
           initialValues: available.filter((item) => item.detected).map((item) => item.client),
-          nonInteractiveMessage: '请指定 Agent 客户端',
+          nonInteractiveMessage:
+            '请指定 Agent 客户端（codex、claude、cursor、antigravity、pi），或使用 --all',
           json
         })
       }
@@ -217,7 +210,7 @@ export function registerSetupCommand(program: Command): void {
   )
 
   jsonOption(setup.command('remove [clients...]').description('移除 Agent 接入配置'))
-    .option('--all', '移除所有已接入或含残留配置的客户端')
+    .option('--all', '移除所有已接入的客户端')
     .option('--yes', '跳过确认')
     .action(
       async (

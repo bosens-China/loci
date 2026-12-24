@@ -25,7 +25,7 @@ export function registerConfigCommands(program: Command): void {
   jsonOption(
     config.command('set <key> <value>').description('设置 theme（auto、light、dark）')
   ).action(async (name: string, value: string, _opts: OutputOptions, command: Command) => {
-    if (name !== 'theme') throw new CliError(`未知设置：${name}`, 2)
+    if (name !== 'theme') throw new CliError(`未知设置：${name}（目前仅支持 theme）`, 2)
     if (!isThemeMode(value)) {
       throw new CliError(`主题仅支持 ${THEME_MODES.join('、')}`, 2)
     }

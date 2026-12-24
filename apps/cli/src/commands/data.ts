@@ -115,7 +115,7 @@ export function registerDataCommands(program: Command): void {
           async () => {
             const { libraries, documents } = await withRuntime((r) => r.getClearDataCounts())
             return documentsOnly
-              ? `清空 ${libraries} 个库中的 ${documents} 篇文档及索引，并保留库设置？手工文档和只读快照正文也会删除。`
+              ? `清空 ${libraries} 个库中的 ${documents} 篇文档及索引，并保留库设置？手工文档正文也会删除。`
               : `删除全部 ${libraries} 个库、${documents} 篇文档及索引和抓取记录？`
           },
           opts.yes,

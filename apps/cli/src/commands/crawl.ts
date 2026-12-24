@@ -1,9 +1,9 @@
-import { normalizeUrl } from '@loci/core'
-import { CrawlCancelledError, SourceContentRemovalRequired, inspectSource } from '@loci/runtime'
+import { getHostname, isUrlInScope, normalizeUrl } from '@loci/core'
+import { CrawlCancelledError, SourceContentRemovalRequired } from '@loci/runtime'
 import {
+  DEFAULT_LIBRARY_VERSION,
   getSourcePatchContentRemovalRisk,
   isGithubRepositoryUrl,
-  normalizeExcludePathPattern,
   normalizeScopePath,
   type CrawlProgress,
   type DocumentSource
@@ -22,47 +22,31 @@ import { CliError, errorMessage } from '../errors.js'
 import { library } from '../resources.js'
 import type { CliRuntime } from '../runtime.js'
 import { confirmWrite } from '../ui.js'
-import { formatInspectRows } from './crawl-inspect-format.js'
+import {
+  addCrawlOptions,
+  assertNoPagesSelectConflict,
+  assertValidHttpUrl,
+  buildSourcePatch,
+  type CrawlOptions
+} from './crawl-options.js'
 
-interface CrawlOptions extends OutputOptions {
-  wait?: boolean
-  yes?: boolean
-  category?: string
-  version?: string
-  name?: string
-  scope?: string
-  exclude?: string
-}
 interface CrawlRequest extends CrawlTarget {
   source: DocumentSource
 }
 
-function crawlOptions(command: Command): Command {
-  return jsonOption(command)
-    .option('--wait', '在前台等待抓取完成并显示进度')
-    .option('--yes', '确认可能裁剪已有正文的配置变更')
-    .option('--category <name>', '文档库分类，新分类将自动创建')
-    .option('--version <ver>', '文档库版本')
-    .option('--name <name>', '文档库名称')
-    .option('--scope <path>', '收录路径（网页路径前缀或 GitHub 子目录）')
-    .option('--exclude <pattern>', '排除路径正则')
-}
-
-function patch(opts: CrawlOptions) {
-  const scopePath = opts.scope !== undefined ? normalizeScopePath(opts.scope) : undefined
-  const excludePathPattern =
-    opts.exclude !== undefined ? normalizeExcludePathPattern(opts.exclude) : undefined
-  return {
-    ...(opts.category !== undefined && { category: opts.category.trim() || null }),
-    ...(opts.version !== undefined && { version: opts.version.trim() || null }),
-    ...(opts.name !== undefined && { name: opts.name }),
-    ...(scopePath !== undefined && { scopePath }),
-    ...(excludePathPattern !== undefined && { excludePathPattern })
+/** 将 OpenAPI hash 深链路径解码为可读文本，避免终端进度充斥百分号编码。 */
+function formatProgressUrl(rawUrl: string): string {
+  const marker = '#loci-openapi='
+  const index = rawUrl.indexOf(marker)
+  if (index === -1) return rawUrl
+  try {
+    return `${rawUrl.slice(0, index + marker.length)}${decodeURIComponent(rawUrl.slice(index + marker.length))}`
+  } catch {
+    return rawUrl
   }
 }
 
 function assertRequestExecutable({ source, pages }: CrawlRequest): void {
-  if (source.readOnly) throw new CliError('文档库只读', 2)
   if (pages && source.kind !== 'web') {
     throw new CliError('指定页面抓取仅支持本地网页文档源', 2)
   }
@@ -76,22 +60,20 @@ async function execute(
   signal: AbortSignal
 ) {
   const json = isJsonOutput(command)
-  const changes = patch(opts)
+  const changes = await buildSourcePatch(opts)
   if (requests.length === 1) {
     assertRequestExecutable(requests[0]!)
-    for (const url of requests[0]!.pages ?? []) normalizeUrl(url)
+    for (const url of requests[0]!.pages ?? []) assertValidHttpUrl(url)
   }
   const needsConfirmation = opts.yes
     ? []
     : requests.filter(
         ({ source, pages }) =>
-          !source.readOnly &&
-          !(pages && source.kind !== 'web') &&
-          getSourcePatchContentRemovalRisk(source, changes)
+          !(pages && source.kind !== 'web') && getSourcePatchContentRemovalRisk(source, changes)
       )
   if (needsConfirmation.length)
     await confirmWrite(
-      `更改「${needsConfirmation.map(({ source }) => source.name).join('、')}」的收录范围或排除规则可能清理旧正文和指定页面，是否继续？`,
+      `更改「${needsConfirmation.map(({ source }) => source.name).join('、')}」的收录范围、白名单或排除规则可能清理旧正文和指定页面，是否继续？`,
       opts.yes,
       json
     )
@@ -103,7 +85,7 @@ async function execute(
         const { source, ...target } = req
         signal.throwIfAborted()
         assertRequestExecutable(req)
-        for (const url of target.pages ?? []) normalizeUrl(url)
+        for (const url of target.pages ?? []) assertValidHttpUrl(url)
         const { id: libraryId, name } = runtime.patchSource(source.id, changes, allowed(source))
         const started = await launchCrawl(runtime, libraryId, target)
         return {
@@ -142,18 +124,25 @@ async function execute(
     requests.map(async (req) => {
       const { source, pages, additionalUrls } = req
       let latest: CrawlProgress | undefined
+      let displayName = source.name
       const previousFailures = new Map<string, string>()
+      const refreshName = () => {
+        const latestName = runtime.database.getSource(source.id)?.name
+        if (latestName) displayName = latestName
+        return displayName
+      }
       function progress(p: CrawlProgress) {
         for (const f of p.failures ?? []) previousFailures.set(f.url, f.message)
-        if (latest?.processed !== p.processed || latest?.node?.url !== p.node?.url) {
-          process.stderr.write(`${source.name}  ${p.processed}/${p.queued}  ${p.node?.url ?? ''}\n`)
+        if (!json && (latest?.processed !== p.processed || latest?.node?.url !== p.node?.url)) {
+          const urlText = p.node?.url ? formatProgressUrl(p.node.url) : ''
+          process.stderr.write(`${refreshName()}  ${p.processed}/${p.queued}  ${urlText}\n`)
         }
         latest = p
       }
       try {
         signal.throwIfAborted()
         assertRequestExecutable(req)
-        for (const url of pages ?? []) normalizeUrl(url)
+        for (const url of pages ?? []) assertValidHttpUrl(url)
         runtime.patchSource(source.id, changes, allowed(source))
         let done: CrawlProgress
         if (pages) {
@@ -173,6 +162,7 @@ async function execute(
           : 'completed'
         return {
           libraryId: source.id,
+          name: refreshName(),
           status,
           succeeded: done.succeeded,
           failed: done.failed,
@@ -183,6 +173,7 @@ async function execute(
       } catch (error) {
         return {
           libraryId: source.id,
+          name: refreshName(),
           status: signal.aborted || error instanceof CrawlCancelledError ? 'cancelled' : 'failed',
           succeeded: latest?.succeeded ?? 0,
           failed: latest?.failed ?? 0,
@@ -196,75 +187,63 @@ async function execute(
   )
   if (signal.aborted || results.some((r) => r.status === 'cancelled')) process.exitCode = 130
   else if (results.some((r) => r.status !== 'completed')) process.exitCode = 1
-  for (const r of results) {
-    if ('error' in r) process.stderr.write(`${r.libraryId}  ${r.error}\n`)
-    for (const failure of r.failures ?? [])
-      process.stderr.write(`${failure.url}  ${failure.reason}\n`)
+  if (!json) {
+    for (const r of results) {
+      if ('error' in r) process.stderr.write(`${r.name}  ${r.error}\n`)
+      for (const failure of r.failures ?? [])
+        process.stderr.write(`${formatProgressUrl(failure.url)}  ${failure.reason}\n`)
+    }
   }
   output(command, results, (rows) =>
     rows
-      .map((r) => `${r.libraryId}  ${r.status}  成功 ${r.succeeded} 页，失败 ${r.failed} 页`)
+      .map((r) => `${r.name}  ${r.status}  成功 ${r.succeeded} 页，失败 ${r.failed} 页`)
       .join('\n')
   )
 }
 
-/** 使用运行时的来源身份去重；指定页面按所属文档库提交为一次任务。 */
+/** 在候选网页文档源中查找覆盖指定 URL 的库，按 `scopePath` 最深优先。 */
+function findCoveringWebSource(
+  sources: readonly DocumentSource[],
+  url: string,
+  version?: string
+): DocumentSource | undefined {
+  let best: DocumentSource | undefined
+  let bestLength = -1
+  for (const source of sources) {
+    if (source.kind !== 'web') continue
+    if (version !== undefined && source.version !== version) continue
+    try {
+      if (!isUrlInScope(url, getHostname(source.url), source.scopePath)) continue
+    } catch {
+      continue
+    }
+    const depth = normalizeScopePath(source.scopePath).length
+    if (depth > bestLength) {
+      best = source
+      bestLength = depth
+    }
+  }
+  return best
+}
+
+/** 使用运行时的来源身份去重；指定页面（含 OpenAPI hash 深链）保留原始 fragment 透传。 */
 export function registerCrawlCommands(program: Command): void {
-  crawlOptions(program.command('fetch <urls...>').description('自动识别并抓取文档库'))
-    .option('--pages', '仅抓取给定页面')
+  addCrawlOptions(program.command('fetch <urls...>').description('自动识别并抓取文档库'))
+    .option('--pages', '仅抓取给定页面或 OpenAPI hash 深链')
     .option('--to <library>', '精确抓取到已有库')
-    .option('--inspect', '只探测站点规模和路径分布')
     .action(
       async (
         urls: string[],
-        opts: CrawlOptions & { pages?: boolean; to?: string; inspect?: boolean },
+        opts: CrawlOptions & { pages?: boolean; to?: string },
         command: Command
       ) => {
         const json = isJsonOutput(command)
         await withCancellation(async (signal) => {
-          if (opts.inspect) {
-            const rows = await Promise.all(
-              urls.map((url) =>
-                inspectSource({
-                  url,
-                  scopePath: opts.scope,
-                  excludePathPattern: opts.exclude,
-                  signal
-                })
-              )
-            )
-            signal.throwIfAborted()
-            output(
-              command,
-              rows.map(
-                ({
-                  url,
-                  kind,
-                  scopePath,
-                  discovery,
-                  estimatedPages,
-                  estimateKind,
-                  pathGroups,
-                  excludedPages
-                }) => ({
-                  url,
-                  kind,
-                  scopePath,
-                  discovery,
-                  estimatedPages,
-                  estimateKind,
-                  pathGroups,
-                  excludedPages
-                })
-              ),
-              formatInspectRows
-            )
-            return
-          }
-          const changes = patch(opts)
+          assertNoPagesSelectConflict(Boolean(opts.pages), opts)
+          const changes = await buildSourcePatch(opts)
           if (opts.pages) {
             for (const url of urls) {
-              normalizeUrl(url)
+              assertValidHttpUrl(url)
               if (opts.to === undefined && isGithubRepositoryUrl(url)) {
                 throw new CliError('指定页面抓取仅支持本地网页文档源', 2)
               }
@@ -280,17 +259,37 @@ export function registerCrawlCommands(program: Command): void {
                 signal
               )
             const grouped = new Map<string, CrawlRequest>()
+            const targetVersion = changes.version ?? DEFAULT_LIBRARY_VERSION
+            const existingLibraries = opts.pages ? runtime.listLibraries() : []
             for (const url of urls) {
-              const input = { url, ...changes }
-              const source = await createCrawlSource(runtime, input, opts.yes, json)
+              assertValidHttpUrl(url)
+              const normalizedUrl = normalizeUrl(url)
+              const isGithub = isGithubRepositoryUrl(url)
+              let source: DocumentSource | undefined
+              if (!isGithub) {
+                const groupedSources = [...grouped.values()].map((item) => item.source)
+                source = opts.pages
+                  ? findCoveringWebSource(
+                      [...existingLibraries, ...groupedSources],
+                      normalizedUrl,
+                      targetVersion
+                    )
+                  : findCoveringWebSource(groupedSources, normalizedUrl)
+              }
+              if (!source) {
+                const input = { url, ...changes }
+                source = await createCrawlSource(runtime, input, opts.yes, json)
+              }
               const request: CrawlRequest = grouped.get(source.id) ?? {
                 source,
                 pages: opts.pages ? [] : undefined
               }
               if (request.pages) request.pages.push(url)
-              else if (source.kind === 'web' && normalizeUrl(url) !== normalizeUrl(source.url)) {
+              else if (source.kind === 'web' && normalizedUrl !== normalizeUrl(source.url)) {
                 request.additionalUrls ??= []
-                request.additionalUrls.push(normalizeUrl(url))
+                if (!request.additionalUrls.includes(normalizedUrl)) {
+                  request.additionalUrls.push(normalizedUrl)
+                }
               }
               grouped.set(source.id, request)
             }
@@ -299,9 +298,12 @@ export function registerCrawlCommands(program: Command): void {
         })
       }
     )
-  crawlOptions(program.command('update [libraries...]').description('更新指定文档库及收录配置'))
-    .option('--all', '更新全部可写库')
-    .option('--pages <urls...>', '精确刷新指定页面')
+  addCrawlOptions(
+    program.command('update [libraries...]').description('更新指定文档库及收录配置'),
+    'update'
+  )
+    .option('--all', '更新全部文档库')
+    .option('--pages <urls...>', '精确刷新指定页面或 OpenAPI hash 深链')
     .action(
       async (
         refs: string[],
@@ -309,12 +311,14 @@ export function registerCrawlCommands(program: Command): void {
         command: Command
       ) => {
         if (Boolean(refs.length) === Boolean(opts.all))
-          throw new CliError('请指定一个或多个文档库，或单独使用 --all', 2)
+          throw new CliError(
+            '请指定一个或多个文档库，或单独使用 --all；可用 loci list 查看已有文档库',
+            2
+          )
+        assertNoPagesSelectConflict(Boolean(opts.pages?.length), opts)
         await withCancellation((signal) =>
           withRuntime(async (r) => {
-            const sources = opts.all
-              ? r.listLibraries().filter((s) => !s.readOnly)
-              : refs.map((ref) => library(r, ref))
+            const sources = opts.all ? r.listLibraries() : refs.map((ref) => library(r, ref))
             const unique = new Map(sources.map((source) => [source.id, source]))
             await execute(
               r,

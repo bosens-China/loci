@@ -70,9 +70,10 @@ describe('loci edit 文档库配置命令', () => {
 
     await expect(runCli(['edit', sourceId, '--mode', 'http', '--json'])).rejects.toThrow()
     await expect(runCli(['edit', sourceId, '--http-concurrency', '4', '--json'])).rejects.toThrow()
+    await expect(runCli(['edit', sourceId, '--scope', '/guide', '--json'])).rejects.toThrow()
   })
 
-  it('缩小收录范围在非交互模式缺少 --yes 时拦截，传 --yes 后生效并裁剪超范围文档', async () => {
+  it('排除规则收紧在非交互模式缺少 --yes 时拦截，传 --yes 后生效并裁剪命中文档', async () => {
     const dir = setupTempEnv()
     let sourceId = ''
     const runtime = createLocalRuntime({ dataDir: dir, cacheDir: dir })
@@ -105,10 +106,12 @@ describe('loci edit 文档库配置命令', () => {
       await runtime.close()
     }
 
-    await expect(runCli(['edit', sourceId, '--scope', '/guide', '--json'])).rejects.toThrow('--yes')
+    await expect(runCli(['edit', sourceId, '--exclude', '^/blog/', '--json'])).rejects.toThrow(
+      '--yes'
+    )
 
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    await runCli(['edit', sourceId, '--scope', '/guide', '--yes', '--json'])
+    await runCli(['edit', sourceId, '--exclude', '^/blog/', '--yes', '--json'])
 
     const verify = createLocalRuntime({ dataDir: dir, cacheDir: dir })
     try {
@@ -117,5 +120,66 @@ describe('loci edit 文档库配置命令', () => {
     } finally {
       await verify.close()
     }
+
+    await expect(
+      runCli(['edit', sourceId, '--exclude', '/guide', '--clear-exclude', '--json'])
+    ).rejects.toThrow('--clear-exclude')
+
+    const editChunks: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      editChunks.push(String(chunk))
+      return true
+    })
+    await runCli([
+      'edit',
+      sourceId,
+      '--exclude',
+      '/style-guide',
+      '--exclude',
+      '/about',
+      '--yes',
+      '--json'
+    ])
+    const combined = JSON.parse(editChunks.join('')) as { excludePathPattern: string | null }
+    expect(combined.excludePathPattern).toBe('(?:^/style-guide(?:/|$))|(?:^/about(?:/|$))')
+
+    editChunks.length = 0
+    await runCli(['edit', sourceId, '--clear-exclude', '--json'])
+    const cleared = JSON.parse(editChunks.join('')) as { excludePathPattern: string | null }
+    expect(cleared.excludePathPattern).toBeNull()
+  })
+
+  it('修改或清空白名单 includePaths 遵循裁剪确认边界', async () => {
+    const dir = setupTempEnv()
+    let sourceId = ''
+    const runtime = createLocalRuntime({ dataDir: dir, cacheDir: dir })
+    try {
+      const created = runtime.createSource({
+        name: 'API',
+        url: 'http://192.0.2.10:18080/doc.html'
+      })
+      sourceId = created.id
+    } finally {
+      await runtime.close()
+    }
+
+    await expect(runCli(['edit', sourceId, '--select', '订单管理', '--json'])).rejects.toThrow(
+      '--yes'
+    )
+
+    const chunks: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      chunks.push(String(chunk))
+      return true
+    })
+
+    await runCli(['edit', sourceId, '--select', '订单管理', '--yes', '--json'])
+    const updated = JSON.parse(chunks.join('')) as { includePaths: string[] | null }
+    expect(updated.includePaths).toEqual(['/订单管理'])
+
+    chunks.length = 0
+    await runCli(['edit', sourceId, '--clear-select', '--json'])
+    const cleared = JSON.parse(chunks.join('')) as { includePaths: string[] | null }
+    expect(cleared.includePaths).toBeNull()
   })
 })

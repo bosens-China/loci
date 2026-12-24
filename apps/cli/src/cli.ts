@@ -6,6 +6,7 @@ import { registerConfigCommands } from './commands/config.js'
 import { registerCrawlCommands } from './commands/crawl.js'
 import { registerDataCommands } from './commands/data.js'
 import { registerEditCommands } from './commands/doc.js'
+import { registerInspectCommand } from './commands/inspect.js'
 import { registerLibraryEditCommand } from './commands/library-edit.js'
 import { registerQueryCommands } from './commands/query.js'
 import { registerSetupCommand } from './commands/setup.js'
@@ -21,7 +22,7 @@ import {
 export function createProgram(json = false): Command {
   const program = new Command()
     .name('loci')
-    .description('本地文档知识库')
+    .description('面向 AI Agent 的本地文档知识库')
     .version(CLI_VERSION)
     .enablePositionalOptions()
     .exitOverride()
@@ -31,6 +32,7 @@ export function createProgram(json = false): Command {
         process.stdout.write(json ? `${JSON.stringify({ message: message.trimEnd() })}\n` : message)
     })
   registerSetupCommand(program)
+  registerInspectCommand(program)
   registerCrawlCommands(program)
   registerCategoryCommands(program)
   registerQueryCommands(program)

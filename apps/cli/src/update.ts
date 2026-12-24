@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEFAULT_UPGRADE_COMMAND,
   UPDATE_TIMEOUT_MS,
@@ -67,7 +67,9 @@ export function startDailyUpdateCheck(
   const entry = fileURLToPath(new URL(source ? './index.ts' : './index.js', import.meta.url))
   if (!existsSync(entry)) return
   try {
-    const loader = source ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []
+    const loader = source
+      ? ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href]
+      : []
     const child = spawn(process.execPath, [...loader, entry, UPDATE_CHECK_ARGUMENT], {
       detached: true,
       env: options.cacheDir ? { ...process.env, LOCI_CACHE_DIR: options.cacheDir } : undefined,

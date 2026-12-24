@@ -21,15 +21,27 @@ it('更新和复用已有库会在裁剪正文前要求确认，TTY 下传入 --
   try {
     const source = await withRuntime((r) => {
       const library = r.createSource({ url, mode: 'http' })
-      r.createDocument(library.id, { title: 'Outside', path: 'outside', content: 'outsidetoken' })
-      r.createDocument(library.id, {
+      r.database.saveDocument({
+        sourceId: library.id,
+        url: origin + '/outside',
+        title: 'Outside',
+        markdown: 'outsidetoken',
+        language: 'en',
+        fetchMode: 'http',
+        crawledAt: new Date().toISOString()
+      })
+      r.database.saveDocument({
+        sourceId: library.id,
+        url: origin + '/guide/private',
         title: 'Excluded',
-        path: 'guide/private',
-        content: 'excludedtoken'
+        markdown: 'excludedtoken',
+        language: 'en',
+        fetchMode: 'http',
+        crawledAt: new Date().toISOString()
       })
       return library
     })
-    const update = ['update', source.id, '--scope', '/guide', '--pages', url, '--wait']
+    const update = ['update', source.id, '--exclude', '^/outside$', '--pages', url, '--wait']
     // 模拟交互式 TTY，验证 crawl 与 data 均显式传递 isJsonOutput(command) 给 confirmWrite
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
     Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true })
@@ -44,16 +56,7 @@ it('更新和复用已有库会在裁剪正文前要求确认，TTY 下传入 --
     expect(await cli.json(...update, '--yes')).toMatchObject([{ status: 'completed' }])
     expect(await cli.json('search', 'outsidetoken')).toMatchObject({ total: 0 })
 
-    const fetch = [
-      'fetch',
-      url,
-      '--scope',
-      '/guide',
-      '--exclude',
-      '^/guide/private$',
-      '--pages',
-      '--wait'
-    ]
+    const fetch = ['fetch', url, '--exclude', '^/guide/private$', '--pages', '--wait']
     await expect(cli.json(...fetch)).rejects.toThrow('--yes')
     expect(await cli.json('search', 'excludedtoken')).toMatchObject({ total: 1 })
     expect(await cli.json(...fetch, '--yes')).toMatchObject([{ status: 'completed' }])

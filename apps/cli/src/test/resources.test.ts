@@ -70,6 +70,20 @@ describe('CLI 文档库引用', () => {
     expect(library(runtime, '@scope/pkg@v2').id).toBe(v2.id)
   })
 
+  it('精确匹配失败时按大小写不敏感唯一兜底，撞名时列出候选 ID', ({ runtime }) => {
+    const zod = runtime.createSource({ name: 'zod', version: 'v3', url: 'https://zod.test' })
+    const first = runtime.createSource({ name: 'Demo', version: 'v1', url: 'https://a.test' })
+    const second = runtime.createSource({ name: 'demo', version: 'v2', url: 'https://b.test' })
+
+    expect(library(runtime, 'Zod').id).toBe(zod.id)
+    expect(library(runtime, 'ZOD@V3').id).toBe(zod.id)
+    expect(library(runtime, 'Demo').id).toBe(first.id)
+    const ambiguous = () => library(runtime, 'DEMO')
+    expect(ambiguous).toThrow('文档库名称或短 ID 不唯一：DEMO')
+    expect(ambiguous).toThrow(first.id)
+    expect(ambiguous).toThrow(second.id)
+  })
+
   it('documentId 支持单篇精确路径与 .md 互配，拒绝目录子树和跨库歧义路径', ({ runtime }) => {
     const alpha = runtime.createSource({ name: 'Alpha', url: 'https://alpha.test' })
     const beta = runtime.createSource({ name: 'Beta', url: 'https://beta.test' })

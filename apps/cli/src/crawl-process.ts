@@ -1,7 +1,7 @@
-import { fork } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   acquireRuntimeLock,
   crawlRequestKey,
@@ -80,14 +80,18 @@ export async function launchCrawl(runtime: CliRuntime, id: string, target: Crawl
 
 function forkCrawl(id: string, target: CrawlTarget) {
   const source = fileURLToPath(import.meta.url).endsWith('.ts')
-  const entry = new URL(source ? './index.ts' : './index.js', import.meta.url)
+  const entry = fileURLToPath(new URL(source ? './index.ts' : './index.js', import.meta.url))
+  const loaderArgs = source
+    ? ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href]
+    : []
   const args = target.pages
     ? ['--pages', ...target.pages]
     : ['--additional', ...(target.additionalUrls ?? [])]
-  const child = fork(entry, ['__crawl', id, ...args], {
+  // Node.js 的 ForkOptions 未声明 windowsHide，改用 spawn + IPC 通道确保 Windows 不弹控制台窗口。
+  const child = spawn(process.execPath, [...loaderArgs, entry, '__crawl', id, ...args], {
     detached: true,
-    stdio: 'ignore',
-    execArgv: source ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    windowsHide: true
   })
   return new Promise<{ runId: string; reused: boolean }>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -139,26 +143,43 @@ export async function runCrawlWorker([id, mode, ...urls]: string[]) {
     await withCancellation((signal) =>
       withRuntime(async (runtime) => {
         const ready = () => {
-          if (!sent) notify({ runId: runtime.database.getActiveCrawlRun(id)?.id })
+          if (sent) return
+          const runId =
+            runtime.database.getActiveCrawlRun(id)?.id ?? runtime.database.getLatestCrawlRun(id)?.id
+          if (runId) notify({ runId })
         }
         const executeWorkerCrawl = async () => {
           if (mode === '--pages') await runtime.fetchPages(id, urls, undefined, signal, ready)
           else await runtime.crawlSource(id, ready, undefined, signal, urls)
-        }
-        try {
-          await executeWorkerCrawl()
-        } catch (error) {
-          if (error instanceof RuntimeLockedError && isEditRuntimeLock(error.record)) {
-            await waitForCrawlLockRelease(runtime.dataDir, id, signal)
-            await executeWorkerCrawl()
-            return
+          // 若任务在完成前未触发带活跃 runId 的进度回调，补发最新 runId 完成握手。
+          if (!sent) {
+            const latestRunId = runtime.database.getLatestCrawlRun(id)?.id
+            if (latestRunId) notify({ runId: latestRunId })
           }
-          if (!(error instanceof RuntimeLockedError) || !error.record?.crawlRunId) throw error
-          const key = crawlRequestKey(mode === '--pages' ? 'pages' : 'sync', urls)
-          notify({
-            reused: true,
-            runId: await observeRun(runtime, id, error.record.crawlRunId, key)
-          })
+        }
+        let waitedForEditLock = false
+        while (true) {
+          try {
+            await executeWorkerCrawl()
+            break
+          } catch (error) {
+            if (
+              !waitedForEditLock &&
+              error instanceof RuntimeLockedError &&
+              isEditRuntimeLock(error.record)
+            ) {
+              waitedForEditLock = true
+              await waitForCrawlLockRelease(runtime.dataDir, id, signal)
+              continue
+            }
+            if (!(error instanceof RuntimeLockedError) || !error.record?.crawlRunId) throw error
+            const key = crawlRequestKey(mode === '--pages' ? 'pages' : 'sync', urls)
+            notify({
+              reused: true,
+              runId: await observeRun(runtime, id, error.record.crawlRunId, key)
+            })
+            break
+          }
         }
       }, true)
     )

@@ -158,6 +158,8 @@ describe('CLI update notification gating & upgrade contract', () => {
       child.on('close', (code) => resolve({ code, stdout }))
     })
     expect(exit.code).toBe(2)
-    expect(JSON.parse(exit.stdout)).toEqual({ error: '请指定 Agent 客户端' })
+    expect(JSON.parse(exit.stdout)).toEqual({
+      error: '请指定 Agent 客户端（codex、claude、cursor、antigravity、pi），或使用 --all'
+    })
   })
 })

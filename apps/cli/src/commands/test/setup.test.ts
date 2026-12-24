@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLocalRuntime } from '@loci/runtime'
 import type { AgentIntegrationActionResult, AgentIntegrationStatus } from '@loci/shared'
@@ -109,43 +109,16 @@ describe('CLI setup 命令', () => {
     expect(process.exitCode).toBeUndefined()
   })
 
-  it('兼容历史别名 claude-code 查询与移除旧版配置，并拒绝同时传入客户端与 --all', async () => {
+  it('拒绝已移除的历史别名 claude-code，并拒绝同时传入客户端与 --all', async () => {
     const agentHome = join(cli.root(), 'claude-home')
     stubIsolatedAgentHome(agentHome)
 
-    const claudeDir = join(agentHome, '.claude')
-    const claudeRules = join(claudeDir, 'CLAUDE.md')
-    mkdirSync(claudeDir, { recursive: true })
-    writeFileSync(
-      claudeRules,
-      '# User rules\n\n<!-- loci:start -->\nold rule\n<!-- loci:end -->\n',
-      'utf8'
+    await expect(cli.json('setup', 'status', 'claude-code')).rejects.toThrow(
+      '不支持的 Agent 客户端'
     )
-
-    const status = await cli.json<AgentIntegrationStatus>('setup', 'status', 'claude-code')
-    expect(status).toMatchObject({
-      client: 'claude',
-      label: 'Claude Code',
-      legacyPending: true
-    })
-
-    const removed = await cli.json<AgentIntegrationActionResult>(
-      'setup',
-      'remove',
-      'claude-code',
-      '--yes'
+    await expect(cli.json('setup', 'remove', 'claude-code', '--yes')).rejects.toThrow(
+      '不支持的 Agent 客户端'
     )
-    expect(removed).toMatchObject({
-      action: 'remove',
-      changed: true,
-      status: {
-        client: 'claude',
-        legacyPending: false
-      }
-    })
-    expect(readFileSync(claudeRules, 'utf8')).toContain('# User rules')
-    expect(readFileSync(claudeRules, 'utf8')).not.toContain('<!-- loci:start -->')
-
     await expect(cli.json('setup', 'cursor', '--all')).rejects.toThrow('--all')
     await expect(cli.json('setup', 'remove', 'cursor', '--all')).rejects.toThrow('--all')
   })

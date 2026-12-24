@@ -57,7 +57,10 @@ function assertSectionTarget(
     opts.operationId === undefined &&
     !sections.some((item) => item.id === opts.section)
   ) {
-    throw new CliError('小节不存在或与文档不匹配', 2)
+    throw new CliError(
+      '小节不存在或与文档不匹配，请先运行 loci doc sections <doc> 查看最新小节 ID',
+      2
+    )
   }
 }
 

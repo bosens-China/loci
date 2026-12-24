@@ -34,7 +34,7 @@ function openBrowser(endpoint: string) {
 
 /** 启动前注册信号处理；关闭 HTTP 连接和进行中的抓取后再关闭数据库。 */
 export function registerWebCommand(program: Command): void {
-  jsonOption(program.command('ui').description('在前台打开本地 Web 界面'))
+  jsonOption(program.command('ui').description('在前台打开本地 Web 查看与修订工作台'))
     .option('--port <n>', '回环监听端口，0 表示自动选择', natural, 4520)
     .option('--no-open', '只打印地址')
     .action(async (opts: OutputOptions & { port: number; open: boolean }) => {

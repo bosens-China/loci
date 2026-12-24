@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createLocalRuntime, type LocalRuntime } from '@loci/runtime'
 import type { EmbeddingModelId } from '@loci/shared'
 import { resolveCliPluginResourceDir } from './plugin-resources.js'
@@ -22,7 +22,9 @@ export function createCliRuntime(detachedCrawl = false): CliRuntime {
 function launchEmbeddingRefresh(id: EmbeddingModelId): void {
   const source = fileURLToPath(import.meta.url).endsWith('.ts')
   const entry = fileURLToPath(new URL(source ? './index.ts' : './index.js', import.meta.url))
-  const args = source ? ['--import', createRequire(import.meta.url).resolve('tsx')] : []
+  const args = source
+    ? ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href]
+    : []
   const child = spawn(process.execPath, [...args, entry, '__model-index', id], {
     detached: true,
     stdio: 'ignore',

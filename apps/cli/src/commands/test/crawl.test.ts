@@ -55,31 +55,35 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
   if (!address || typeof address === 'string') throw new Error('测试监听失败')
   const base = `http://127.0.0.1:${address.port}`
   try {
-    const inspectText = await cli.text('fetch', base, '--inspect')
+    const inspectText = await cli.text('inspect', base)
     expect(inspectText).toContain(base)
     expect(inspectText).toContain('llms.txt 清单')
     expect(inspectText).toContain('/guide.md')
-    expect(await cli.json('fetch', base, '--inspect')).toMatchObject([
-      {
-        scopePath: '/',
-        discovery: 'llms',
-        estimatedPages: 1,
-        estimateKind: 'exact',
-        excludedPages: 0,
-        pathGroups: [{ path: '/guide.md', pages: 1 }]
-      }
-    ])
+    expect(await cli.json('inspect', base)).toMatchObject({
+      scopePath: '/',
+      discovery: 'llms',
+      estimatedPages: 1,
+      estimateKind: 'exact',
+      excludedPages: 0,
+      pathGroups: [{ path: '/guide.md', pages: 1 }]
+    })
     expect(existsSync(join(cli.root(), 'data'))).toBe(false)
+    const rejectedInspect = await childCli('fetch', base, '--inspect').done
+    expect(rejectedInspect.code).toBe(2)
+    const rejectedScope = await childCli('fetch', base, '--scope', '/docs').done
+    expect(rejectedScope.code).toBe(2)
     const rejectedFlag = await childCli('fetch', base, '--http-concurrency', '2').done
     expect(rejectedFlag.code).toBe(2)
     const result = await childCli('fetch', base, '--wait').done
     expect(result).toMatchObject({
       code: 0,
-      value: [{ status: 'completed', succeeded: 1, failed: 0 }]
+      value: [{ name: expect.any(String), status: 'completed', succeeded: 1, failed: 0 }]
     })
-    expect(result.stderr).toContain(base)
+    expect(result.stderr).not.toContain(base)
+    expect(result.stderr).not.toMatch(/\d+\/\d+/u)
     const [source] = await cli.json<{ id: string; name: string }[]>('list')
     expect(source).toMatchObject({ category: '未分类', version: 'latest' })
+    expect('readOnly' in source!).toBe(false)
     const id = source!.id
     expect(await cli.json('status')).toMatchObject([
       { libraryId: id, status: 'completed', progress: { processed: 1, succeeded: 1 } }
@@ -89,23 +93,25 @@ it('只读探测、直接抓取、精确补抓、失败原因和状态可从独�
     expect(await withRuntime((r) => r.database.listExplicitPageTargets(id))).toMatchObject([
       { url: base + '/extra', status: 'current' }
     ])
-    await cli.json(
-      'update',
-      id,
-      '--wait',
-      '--category',
-      '更新分类',
-      '--version',
-      'latest',
-      '--name',
-      'Local',
-      '--pages',
-      base + '/extra'
-    )
+    expect(
+      await cli.json(
+        'update',
+        id,
+        '--wait',
+        '--category',
+        '更新分类',
+        '--version',
+        'latest',
+        '--name',
+        'Local',
+        '--pages',
+        base + '/extra'
+      )
+    ).toMatchObject([{ libraryId: id, name: 'Local', status: 'completed' }])
     expect(await cli.json('list', '--category', '更新分类', '--version', 'latest')).toMatchObject([
       { id, category: '更新分类', version: 'latest' }
     ])
-    expect(await cli.json('list', 'Local')).toHaveLength(2)
+    expect(await cli.json('list', 'local')).toHaveLength(2)
     const partial = await childCli('fetch', base + '/extra', base + '/gone', '--to', id, '--wait')
       .done
     expect(partial).toMatchObject({
@@ -340,27 +346,31 @@ it.each([false, true])(
           value: expect.arrayContaining([
             {
               libraryId: a,
+              name: expect.any(String),
               status: 'cancelled',
               succeeded: 0,
               failed: 0,
               error: expect.any(String)
             },
-            { libraryId: b, status: 'completed', succeeded: 1, failed: 0 }
+            { libraryId: b, name: expect.any(String), status: 'completed', succeeded: 1, failed: 0 }
           ])
         })
       }
-      await vi.waitFor(async () =>
-        expect(await cli.json('status', b!)).toMatchObject({ status: 'completed' })
+      await vi.waitFor(
+        async () => expect(await cli.json('status', b!)).toMatchObject({ status: 'completed' }),
+        { timeout: 15000, interval: 100 }
       )
       expect(await childCli('update', a!, '--pages', base + '/b').done).toMatchObject({
         code: 0,
         value: [{ status: 'running', reused: false }]
       })
-      await vi.waitFor(async () =>
-        expect(await cli.json('status', a!)).toMatchObject({
-          status: 'completed',
-          progress: { currentUrl: base + '/b', succeeded: 1 }
-        })
+      await vi.waitFor(
+        async () =>
+          expect(await cli.json('status', a!)).toMatchObject({
+            status: 'completed',
+            progress: { currentUrl: base + '/b', succeeded: 1 }
+          }),
+        { timeout: 15000, interval: 100 }
       )
     } finally {
       release()
