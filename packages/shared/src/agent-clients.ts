@@ -32,10 +32,6 @@ export const AGENT_CLIENTS = [
 export type AgentClientDefinition = (typeof AGENT_CLIENTS)[number]
 export type AgentClient = AgentClientDefinition['id']
 
-const AGENT_CLIENT_ALIASES: Readonly<Record<string, AgentClient>> = {
-  'claude-code': 'claude'
-}
-
 export function listAgentClients(): readonly AgentClientDefinition[] {
   return AGENT_CLIENTS
 }
@@ -45,13 +41,12 @@ export function isAgentClient(value: unknown): value is AgentClient {
 }
 
 /**
- * 将客户端标识归一化为标准 AgentWeave 目标 ID，兼容历史别名 `claude-code`。
+ * 将客户端标识归一化为标准 AgentWeave 目标 ID。
  */
 export function normalizeAgentClient(value: unknown): AgentClient | null {
   if (typeof value !== 'string') return null
   const normalized = value.trim().toLowerCase()
-  if (isAgentClient(normalized)) return normalized
-  return AGENT_CLIENT_ALIASES[normalized] ?? null
+  return isAgentClient(normalized) ? normalized : null
 }
 
 export function getAgentClientDefinition(client: AgentClient): AgentClientDefinition {

@@ -6,6 +6,7 @@ export const DOCUMENT_SOURCE_DEFAULTS = {
   mode: 'auto',
   pageLimit: 1000,
   scopePath: '/',
+  includePaths: null,
   httpConcurrency: null,
   browserConcurrency: null,
   excludePathPattern: null,

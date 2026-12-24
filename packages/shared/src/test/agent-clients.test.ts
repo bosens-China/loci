@@ -21,14 +21,14 @@ describe('agent-clients', () => {
     })
   })
 
-  it('严格校验标准客户端 ID 并通过 normalizeAgentClient 兼容 claude-code 别名', () => {
+  it('严格校验标准客户端 ID 并拒绝历史别名 claude-code', () => {
     expect(isAgentClient('claude')).toBe(true)
     expect(isAgentClient('claude-code')).toBe(false)
     expect(isAgentClient('vscode')).toBe(false)
 
     expect(normalizeAgentClient('claude')).toBe('claude')
-    expect(normalizeAgentClient('claude-code')).toBe('claude')
-    expect(normalizeAgentClient('  Claude-Code  ')).toBe('claude')
+    expect(normalizeAgentClient('claude-code')).toBeNull()
+    expect(normalizeAgentClient('  Claude-Code  ')).toBeNull()
     expect(normalizeAgentClient('CODEX')).toBe('codex')
     expect(normalizeAgentClient('vscode')).toBeNull()
     expect(normalizeAgentClient(123)).toBeNull()

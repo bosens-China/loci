@@ -1,8 +1,44 @@
 import { DOCUMENT_SOURCE_LIMITS } from './source-policy.js'
+import { decodePathname } from './source-selection.js'
 
 const MAX_COMPILED_CACHE_SIZE = 128
 const MAX_PATHNAME_LENGTH = 4096
+const REGEX_META_PATTERN = /[\\^$*+?()[\]{}|]/u
+const FILE_EXTENSION_PATTERN = /[^./]\.[a-z][a-z0-9]{0,9}$/iu
 const compiledPatternCache = new Map<string, RegExp>()
+
+/** 将单条直观路径（以 `/` 开头且不含正则元字符）转为精确或目录前缀边界正则，否则按原始正则保留。 */
+function toExcludePatternPart(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed.startsWith('/') || REGEX_META_PATTERN.test(trimmed)) {
+    return trimmed
+  }
+  const normalized = trimmed.replace(/\/+$/u, '') || '/'
+  if (normalized === '/') return '^/'
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const lastSegment = normalized.slice(normalized.lastIndexOf('/') + 1)
+  return FILE_EXTENSION_PATTERN.test(lastSegment) ? `^${escaped}$` : `^${escaped}(?:/|$)`
+}
+
+/**
+ * 合并一条或多条排除路径或正则为单个可持久化正则，并统一校验长度与 ReDoS 风险：
+ * - 普通路径（如 `/style-guide`、`/guide/extras`、`/all/订单管理`、`/style-guide.md`）
+ *   自动转为文件精确匹配或目录前缀边界正则；
+ * - 含正则元字符或不以 `/` 开头的输入按原始正则透传。
+ */
+export function combineExcludePatterns(inputs: readonly string[]): string | null {
+  const parts: string[] = []
+  for (const input of inputs) {
+    const trimmed = input.trim()
+    if (!trimmed) continue
+    const part = toExcludePatternPart(trimmed)
+    compileExcludeRegExp(part)
+    if (!parts.includes(part)) parts.push(part)
+  }
+  if (!parts.length) return null
+  const combined = parts.length === 1 ? parts[0]! : parts.map((part) => `(?:${part})`).join('|')
+  return normalizeExcludePathPattern(combined)
+}
 
 /** 规范化用户填写的路径排除正则；空字符串表示不启用。 */
 export function normalizeExcludePathPattern(input?: string | null): string | null {
@@ -30,9 +66,17 @@ export function createPathExclusionMatcher(
   }
   const expression = compileExcludeRegExp(pattern)
   return (url) => {
-    const pathname = new URL(url).pathname
+    let pathname: string
+    try {
+      pathname = new URL(url).pathname
+    } catch {
+      return true
+    }
     if (pathname.length > MAX_PATHNAME_LENGTH) return true
-    return expression.test(pathname)
+    if (expression.test(pathname)) return true
+    const decoded = decodePathname(pathname)
+    if (decoded.length > MAX_PATHNAME_LENGTH) return true
+    return decoded !== pathname && expression.test(decoded)
   }
 }
 

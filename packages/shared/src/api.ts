@@ -25,18 +25,14 @@ export interface AgentIntegrationStatus {
   cliAvailable?: boolean
   status: AgentIntegrationState
   paths: string[]
-  legacyPending: boolean
-  legacyPaths: string[]
   warnings: string[]
   message: string | null
-  cleanupPending?: boolean
 }
 
 export interface AgentIntegrationActionResult {
   action: 'setup' | 'remove'
   changed: boolean
   status: AgentIntegrationStatus
-  legacyCleaned: string[]
   warnings: string[]
 }
 
@@ -112,9 +108,8 @@ export interface DocumentSource {
   contentSize: number
   pageLimit: number
   scopePath: string
+  includePaths?: string[] | null
   excludePathPattern?: string | null
-  /** 旧版导入的远端快照可在本机读取、导出及删除。 */
-  readOnly: boolean
   updatedAt: string
   lastUpdated: string
   httpConcurrency: number | null
@@ -137,6 +132,7 @@ export interface CreateSourceInput {
   mode: FetchMode
   pageLimit: number
   scopePath?: string
+  includePaths?: string[] | null
   excludePathPattern?: string | null
   httpConcurrency: number | null
   browserConcurrency: number | null

@@ -53,5 +53,26 @@ describe('正文删除风险', () => {
         { scopePath: '/docs' }
       )
     ).toBe('scope_narrowed')
+    expect(
+      getSourcePatchContentRemovalRisk(documentLocation, { includePaths: ['/docs/api'] })
+    ).toBe('selection_changed')
+    expect(
+      getSourcePatchContentRemovalRisk(
+        { ...documentLocation, includePaths: ['/docs/api'] },
+        { includePaths: ['/docs/api', '/docs/guide'] }
+      )
+    ).toBeNull()
+    expect(
+      getSourcePatchContentRemovalRisk(
+        { ...documentLocation, includePaths: ['/docs/api'] },
+        { includePaths: null }
+      )
+    ).toBeNull()
+    expect(
+      getSourcePatchContentRemovalRisk(
+        { ...documentLocation, includePaths: ['/docs/api', '/docs/guide'] },
+        { includePaths: ['/docs/api'] }
+      )
+    ).toBe('selection_changed')
   })
 })
