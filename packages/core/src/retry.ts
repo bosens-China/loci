@@ -42,7 +42,7 @@ export async function fetchWithRetry(url: string, options: FetchOptions = {}): P
         signal: options.signal,
         headers: options.headers,
         originHostname,
-        skipDnsLookup: Boolean(options.fetchImpl),
+        skipDnsLookup: Boolean(options.fetchImpl && options.fetchImpl !== globalThis.fetch),
         lookup: options.lookup
       })
       if (!isRetryableStatus(response.status) || attempt === maxRetries) return response

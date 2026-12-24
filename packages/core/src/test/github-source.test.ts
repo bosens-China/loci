@@ -1,7 +1,11 @@
 import { Buffer } from 'node:buffer'
 import { describe, expect, it, vi } from 'vitest'
 import * as yazl from 'yazl'
-import { crawlGithubSource, type GithubSourceOptions } from '../github-source.js'
+import {
+  crawlGithubSource,
+  extractMarkdownDocumentTitle,
+  type GithubSourceOptions
+} from '../github-source.js'
 import { GithubLimitError } from '../github-limits.js'
 
 const repository = {
@@ -31,7 +35,7 @@ describe('crawlGithubSource', () => {
       'README.md',
       'guide/start.md'
     ])
-    expect(result.documents[0]?.title).toBe('README.md')
+    expect(result.documents[0]?.title).toBe('Home')
     expect(result.documents[0]?.markdown).toContain(
       'https://github.com/vuejs/docs/blob/abc123/guide/start.md'
     )
@@ -138,6 +142,82 @@ describe('crawlGithubSource', () => {
       failed: 0,
       limitReached: true
     })
+  })
+  it('extracts document title from frontmatter or first H1 before falling back to basename', async () => {
+    const archive = await createZip({
+      'docs-abc123/docs/frontmatter.md': '---\ntitle: "Frontmatter Title"\n---\n\n# Heading',
+      'docs-abc123/docs/heading.md': '# Loci 产品 PRD\n\n正文内容',
+      'docs-abc123/docs/plain.md': '只有正文，没有标题。'
+    })
+    const result = await crawlGithubSource(baseOptions(fetchSequence(archive)))
+    expect(result.documents.map((doc) => [doc.relativePath, doc.title])).toEqual([
+      ['docs/frontmatter.md', 'Frontmatter Title'],
+      ['docs/heading.md', 'Loci 产品 PRD'],
+      ['docs/plain.md', 'plain.md']
+    ])
+  })
+
+  it('extractMarkdownDocumentTitle 免疫超长空白 frontmatter 行的二次方 ReDoS', () => {
+    const evil = `---\ntitle: a${' '.repeat(35_000)}b\n---\n\n# Safe Heading\n`
+    const started = Date.now()
+    expect(extractMarkdownDocumentTitle(evil, 'fallback.md')).toBe('Safe Heading')
+    expect(Date.now() - started).toBeLessThan(500)
+  })
+
+  it('区分 GitHub API 403/429 速率限制与普通 403 报错', async () => {
+    const resetUnix = 1_767_225_600
+    const rateLimitedByHeader = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Forbidden' }), {
+        status: 403,
+        headers: {
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(resetUnix)
+        }
+      })
+    )
+    await expect(crawlGithubSource(baseOptions(rateLimitedByHeader))).rejects.toThrow(
+      `GitHub 匿名 API 请求已触发速率限制（HTTP 403），预计恢复时间 ${new Date(resetUnix * 1000).toISOString()}，可稍后重试或改用项目官方文档站 URL`
+    )
+
+    const rateLimitedByBody = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'API rate limit exceeded for IP' }), { status: 403 })
+      )
+    await expect(crawlGithubSource(baseOptions(rateLimitedByBody))).rejects.toThrow(
+      'GitHub 匿名 API 请求已触发速率限制（HTTP 403），可稍后重试或改用项目官方文档站 URL'
+    )
+
+    const ordinary403 = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Repository access blocked' }), {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '50' }
+      })
+    )
+    await expect(crawlGithubSource(baseOptions(ordinary403))).rejects.toThrow(
+      '读取 GitHub 仓库信息失败：HTTP 403'
+    )
+
+    const before429 = Date.now()
+    const secondary429 = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Secondary limit triggered' }), {
+        status: 429,
+        headers: { 'retry-after': '120' }
+      })
+    )
+    let error429Message = ''
+    try {
+      await crawlGithubSource(baseOptions(secondary429))
+    } catch (error) {
+      error429Message = error instanceof Error ? error.message : String(error)
+    }
+    const after429 = Date.now()
+    expect(error429Message).toContain('HTTP 429')
+    const matchedIso = /预计恢复时间 ([0-9T:.Z-]+)/u.exec(error429Message)?.[1]
+    expect(matchedIso).toBeTruthy()
+    const resetMs = Date.parse(matchedIso!)
+    expect(resetMs).toBeGreaterThanOrEqual(before429 + 119_000)
+    expect(resetMs).toBeLessThanOrEqual(after429 + 121_000)
   })
 })
 

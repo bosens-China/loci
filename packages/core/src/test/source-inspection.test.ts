@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { inspectSource } from '../source-inspection.js'
+import { SsrfBlockedError } from '../ssrf.js'
 
 describe('inspectSource', () => {
   it('根据 llms.txt 统计范围和可选排除后的页面数量', async () => {
@@ -24,7 +25,6 @@ describe('inspectSource', () => {
     expect(result).toMatchObject({
       discovery: 'llms',
       estimateKind: 'exact',
-      discoveredPages: 3,
       excludedPages: 1,
       estimatedPages: 2,
       pathGroups: [
@@ -32,6 +32,10 @@ describe('inspectSource', () => {
         { path: '/docs/zh', pages: 1 }
       ]
     })
+    expect('discoveredPages' in result).toBe(false)
+    expect('exceedsHardLimit' in result).toBe(false)
+    expect('hardPageLimit' in result).toBe(false)
+    expect('hostname' in result).toBe(false)
   })
 
   it('没有轻量清单时返回 unknown，不递归读取普通页面', async () => {
@@ -69,9 +73,7 @@ describe('inspectSource', () => {
     expect(result).toMatchObject({
       discovery: 'llms',
       estimateKind: 'exact',
-      estimatedPages: 1500,
-      exceedsHardLimit: false,
-      hardPageLimit: 10_000
+      estimatedPages: 1500
     })
   })
 
@@ -136,7 +138,6 @@ describe('inspectSource', () => {
       scopePath: '/docs',
       discovery: 'github',
       estimateKind: 'exact',
-      discoveredPages: 3,
       excludedPages: 1,
       estimatedPages: 2,
       pathGroups: [
@@ -202,7 +203,6 @@ describe('inspectSource', () => {
     expect(result).toMatchObject({
       discovery: 'pages',
       estimateKind: 'lower_bound',
-      discoveredPages: 4,
       estimatedPages: 4,
       pathGroups: [
         { path: '/docs/guide', pages: 2 },
@@ -210,5 +210,68 @@ describe('inspectSource', () => {
         { path: '/docs/start', pages: 1 }
       ]
     })
+  })
+
+  it('网页子路径自动收敛并回退到 robots.txt Sitemap 或入口页链接', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url === 'https://nodejs.org/llms.txt') {
+        return new Response('- [Docs](/docs/intro.md)', { status: 200 })
+      }
+      if (url === 'https://nodejs.org/api/') {
+        return new Response(
+          `<html><title>Node.js API - Node.js API</title><body><main>
+            <a href="/api/fs.html">File System</a>
+            <a href="/api/path.html">Path</a>
+            <a href="/blog/post">Blog</a>
+          </main></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } }
+        )
+      }
+      if (url === 'https://git.example.com/robots.txt') {
+        return new Response('User-agent: *\nSitemap: https://git.example.com/docs-sitemap.xml\n', {
+          status: 200
+        })
+      }
+      if (url === 'https://git.example.com/docs-sitemap.xml') {
+        return new Response(
+          '<urlset><url><loc>https://git.example.com/docs/git-commit</loc></url><url><loc>https://git.example.com/book/ch1</loc></url></urlset>',
+          { status: 200 }
+        )
+      }
+      return new Response('', { status: 404 })
+    })
+
+    const apiResult = await inspectSource({
+      url: 'https://nodejs.org/api/',
+      fetch: fetchImpl
+    })
+    expect(apiResult).toMatchObject({
+      scopePath: '/api',
+      discovery: 'pages',
+      title: 'Node.js API',
+      estimatedPages: 3
+    })
+
+    const robotsResult = await inspectSource({
+      url: 'https://git.example.com/docs',
+      fetch: fetchImpl
+    })
+    expect(robotsResult).toMatchObject({
+      scopePath: '/docs',
+      discovery: 'sitemap',
+      estimatedPages: 1
+    })
+  })
+
+  it('公网域名解析到回环地址时 inspectSource 直接抛出 SsrfBlockedError', async () => {
+    const lookup = vi.fn(async () => ['127.0.0.1'])
+    await expect(
+      inspectSource({
+        url: 'https://public.example.com/docs',
+        lookup
+      })
+    ).rejects.toBeInstanceOf(SsrfBlockedError)
+    expect(lookup).toHaveBeenCalled()
   })
 })

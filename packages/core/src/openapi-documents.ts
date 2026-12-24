@@ -1,10 +1,20 @@
+import type { SourceCandidateItem, SourceOpenApiSummary } from '@loci/shared'
 import {
-  listOpenApiOperations,
-  listOpenApiSchemas,
   renderOpenApiOperationMarkdown,
   renderOpenApiOverviewMarkdown,
   renderOpenApiSchemaMarkdown
 } from './openapi-markdown.js'
+import {
+  buildOpenApiCandidateItems,
+  extractOpenApiSummary,
+  filterPlannedOpenApiEntry,
+  listOpenApiRawOperationsAndSchemas,
+  readOpenApiTagDescriptions,
+  type OpenApiProjectionFilter,
+  type PlannedOpenApiEntry,
+  type PlannedOpenApiOperation,
+  type PlannedOpenApiSchema
+} from './openapi-selection.js'
 import { stringValue } from './openapi-values.js'
 import type { OpenApiEntry } from './openapi.js'
 
@@ -18,99 +28,156 @@ export interface ProjectedOpenApiDocument {
 export interface OpenApiDocumentProjection {
   total: number
   documents: Iterable<ProjectedOpenApiDocument>
+  summary: SourceOpenApiSummary
+  candidateItems: SourceCandidateItem[]
 }
 
-interface OpenApiEntryProjection {
-  entry: OpenApiEntry
-  root: string
-  operations: ReturnType<typeof listOpenApiOperations>
-  models: ReturnType<typeof listOpenApiSchemas>
-}
+export type OpenApiProjectionOptions = OpenApiProjectionFilter
 
-/** 先计算总篇数，再在迭代时逐篇渲染 Markdown，保证进度对应真实转换工作。 */
+/** 先构建稳定的逻辑路径规划与可选白名单/`$ref` 闭包，再按需逐篇渲染 Markdown。 */
 export function createOpenApiDocumentProjection(
-  entries: readonly OpenApiEntry[]
+  entries: readonly OpenApiEntry[],
+  options: OpenApiProjectionOptions = {}
 ): OpenApiDocumentProjection {
-  const roots = allocateRoots(entries)
-  const projections = entries.map((entry, index) => ({
-    entry,
-    root: roots[index] ?? '',
-    operations: listOpenApiOperations(entry.document),
-    models: listOpenApiSchemas(entry.document)
+  const plans = planOpenApiEntries(entries)
+  const filteredPlans = plans.map((plan) => ({
+    plan,
+    filtered: filterPlannedOpenApiEntry(plan, options)
   }))
+  const total = filteredPlans.reduce(
+    (count, item) =>
+      count +
+      (item.filtered.overviewIncluded ? 1 : 0) +
+      item.filtered.operations.length +
+      item.filtered.schemas.length,
+    0
+  )
   return {
-    total: projections.reduce(
-      (count, projection) => count + 1 + projection.operations.length + projection.models.length,
-      0
-    ),
-    documents: projectEntries(projections)
+    total,
+    summary: extractOpenApiSummary(plans),
+    candidateItems: buildOpenApiCandidateItems(plans),
+    documents: projectFilteredPlans(filteredPlans)
   }
 }
 
 /** 兼容需要一次性数组的调用方。 */
 export function projectOpenApiDocuments(
-  entries: readonly OpenApiEntry[]
+  entries: readonly OpenApiEntry[],
+  options?: OpenApiProjectionOptions
 ): ProjectedOpenApiDocument[] {
-  return [...createOpenApiDocumentProjection(entries).documents]
+  return [...createOpenApiDocumentProjection(entries, options).documents]
 }
 
-function* projectEntries(
-  projections: readonly OpenApiEntryProjection[]
-): Generator<ProjectedOpenApiDocument> {
-  for (const projection of projections) yield* projectEntry(projection)
-}
+/** 构建稳定的逻辑路径规划，确保 `inspectSource` 与 `crawlOpenApiSource` 路径完全一致。 */
+export function planOpenApiEntries(entries: readonly OpenApiEntry[]): PlannedOpenApiEntry[] {
+  const roots = allocateRoots(entries)
+  return entries.map((entry, index) => {
+    const root = roots[index] ?? ''
+    const { operations, schemas } = listOpenApiRawOperationsAndSchemas(entry.document)
+    const tagDescriptions = readOpenApiTagDescriptions(entry.document)
+    const usedNames = new Map<string, Set<string>>()
 
-function* projectEntry({
-  entry,
-  root,
-  operations,
-  models
-}: OpenApiEntryProjection): Generator<ProjectedOpenApiDocument> {
-  const operationNames = new Map<string, Set<string>>()
-  const overviewPath = joinPath(root, 'index.md')
-  yield {
-    url: documentUrl(entry.url, overviewPath),
-    title: entry.title,
-    relativePath: overviewPath,
-    markdown: renderOpenApiOverviewMarkdown(entry.document)
-  }
+    const overviewPath = joinPath(root, 'index.md')
+    const overviewLogicalPath = `/${overviewPath}`
+    const overviewUrl = documentUrl(entry.url, overviewPath)
 
-  for (const operation of operations) {
-    const tag = safeSegment(firstTag(operation.operation) ?? '未分组', '未分组')
-    const usedNames = operationNames.get(tag) ?? new Set<string>()
-    operationNames.set(tag, usedNames)
-    const operationId = stringValue(operation.operation.operationId)
-    const baseName = safeSegment(
-      operationId ?? `${operation.method}-${operation.path}`,
-      'interface'
-    )
-    const fallback = safeSegment(`${operation.method}-${operation.path}`, 'interface')
-    const fileName = allocateFileName(baseName, fallback, usedNames)
-    const relativePath = joinPath(root, tag, fileName)
-    const title =
-      stringValue(operation.operation.summary) ??
-      operationId ??
-      `${operation.method} ${operation.path}`
-    yield {
-      url: documentUrl(entry.url, relativePath),
-      title,
-      relativePath,
-      markdown: renderOpenApiOperationMarkdown(entry.document, operation)
+    const plannedOperations: PlannedOpenApiOperation[] = operations.map((operation) => {
+      const tag = safeSegment(firstTag(operation.operation) ?? '未分组', '未分组')
+      const bucket = usedNames.get(tag) ?? new Set<string>()
+      usedNames.set(tag, bucket)
+      const operationId = stringValue(operation.operation.operationId)
+      const baseName = safeSegment(
+        operationId ?? `${operation.method}-${operation.path}`,
+        'interface'
+      )
+      const fallback = safeSegment(`${operation.method}-${operation.path}`, 'interface')
+      const fileName = allocateFileName(baseName, fallback, bucket)
+      const relativePath = joinPath(root, tag, fileName)
+      const title =
+        stringValue(operation.operation.summary) ??
+        operationId ??
+        `${operation.method} ${operation.path}`
+      const description = stringValue(operation.operation.description)
+      const tagDescription = tagDescriptions.get(tag)
+      return {
+        operation,
+        tag,
+        ...(tagDescription ? { tagDescription } : {}),
+        ...(entry.groupName ? { group: entry.groupName } : {}),
+        relativePath,
+        logicalPath: `/${relativePath}`,
+        title,
+        ...(operationId ? { operationId } : {}),
+        ...(description ? { description } : {}),
+        url: documentUrl(entry.url, relativePath)
+      }
+    })
+
+    const modelFolder = '数据模型'
+    const modelNames = usedNames.get(modelFolder) ?? new Set<string>()
+    usedNames.set(modelFolder, modelNames)
+    const plannedSchemas: PlannedOpenApiSchema[] = schemas.map((schema) => {
+      const baseName = safeSegment(schema.name, 'model')
+      const fileName = allocateFileName(baseName, 'model', modelNames)
+      const relativePath = joinPath(root, modelFolder, fileName)
+      const description =
+        typeof schema.schema === 'object' && schema.schema !== null
+          ? stringValue((schema.schema as Record<string, unknown>).description)
+          : undefined
+      return {
+        schema,
+        ...(entry.groupName ? { group: entry.groupName } : {}),
+        relativePath,
+        logicalPath: `/${relativePath}`,
+        ...(description ? { description } : {}),
+        url: documentUrl(entry.url, relativePath)
+      }
+    })
+
+    return {
+      entry,
+      root,
+      overviewPath,
+      overviewLogicalPath,
+      overviewUrl,
+      operations: plannedOperations,
+      schemas: plannedSchemas,
+      schemaMap: new Map(plannedSchemas.map((item) => [item.schema.name, item])),
+      tagDescriptions
     }
-  }
+  })
+}
 
-  const modelFolder = '数据模型'
-  const modelNames = operationNames.get(modelFolder) ?? new Set<string>()
-  operationNames.set(modelFolder, modelNames)
-  for (const model of models) {
-    const baseName = safeSegment(model.name, 'model')
-    const fileName = allocateFileName(baseName, 'model', modelNames)
-    const relativePath = joinPath(root, modelFolder, fileName)
-    yield {
-      url: documentUrl(entry.url, relativePath),
-      title: model.name,
-      relativePath,
-      markdown: renderOpenApiSchemaMarkdown(model.name, model.schema)
+function* projectFilteredPlans(
+  items: ReadonlyArray<{
+    plan: PlannedOpenApiEntry
+    filtered: ReturnType<typeof filterPlannedOpenApiEntry>
+  }>
+): Generator<ProjectedOpenApiDocument> {
+  for (const { plan, filtered } of items) {
+    if (filtered.overviewIncluded) {
+      yield {
+        url: plan.overviewUrl,
+        title: plan.entry.title,
+        relativePath: plan.overviewPath,
+        markdown: renderOpenApiOverviewMarkdown(plan.entry.document)
+      }
+    }
+    for (const op of filtered.operations) {
+      yield {
+        url: op.url,
+        title: op.title,
+        relativePath: op.relativePath,
+        markdown: renderOpenApiOperationMarkdown(plan.entry.document, op.operation)
+      }
+    }
+    for (const schema of filtered.schemas) {
+      yield {
+        url: schema.url,
+        title: schema.schema.name,
+        relativePath: schema.relativePath,
+        markdown: renderOpenApiSchemaMarkdown(schema.schema.name, schema.schema.schema)
+      }
     }
   }
 }

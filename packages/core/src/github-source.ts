@@ -1,6 +1,14 @@
 import { basename, posix } from 'node:path'
 import type { Buffer } from 'node:buffer'
-import { createPathExclusionMatcher, type GithubRepository } from '@loci/shared'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import { frontmatterFromMarkdown } from 'mdast-util-frontmatter'
+import { frontmatter } from 'micromark-extension-frontmatter'
+import {
+  createPathExclusionMatcher,
+  isPathIncluded,
+  normalizeIncludePaths,
+  type GithubRepository
+} from '@loci/shared'
 import { throwIfAborted } from './abort.js'
 import { rewriteGithubMarkdown } from './github-markdown.js'
 import { downloadGithubArchive, readGithubRepositoryMetadata } from './github-download.js'
@@ -27,6 +35,7 @@ const githubEntryLimit = 100_000
 export interface GithubSourceOptions {
   repository: GithubRepository
   scopePath?: string
+  includePaths?: string[] | null
   excludePathPattern?: string | null
   pageLimit: number
   archiveLimitBytes?: number
@@ -43,6 +52,7 @@ export interface GithubSourceResult {
   progress: CrawlProgress
   defaultBranch: string
   revision: string
+  title?: string
   unchanged: boolean
 }
 
@@ -53,7 +63,7 @@ export async function crawlGithubSource(options: GithubSourceOptions): Promise<G
   const archiveLimit = options.archiveLimitBytes ?? DEFAULT_GITHUB_ARCHIVE_LIMIT_BYTES
   const markdownLimit = options.markdownLimitBytes ?? DEFAULT_GITHUB_MARKDOWN_LIMIT_BYTES
   if (metadata.revision === options.previousRevision) {
-    return unchangedResult(metadata.defaultBranch, metadata.revision)
+    return unchangedResult(metadata.defaultBranch, metadata.revision, metadata.name)
   }
   if (isBlocked(options.blocked, metadata.revision, archiveLimit, markdownLimit)) {
     const blocked = options.blocked!
@@ -77,6 +87,7 @@ export async function crawlGithubSource(options: GithubSourceOptions): Promise<G
       ...options,
       defaultBranch: metadata.defaultBranch,
       revision: metadata.revision,
+      title: metadata.name,
       archivePath: archive.path,
       markdownLimit
     })
@@ -89,12 +100,14 @@ interface ArchiveReadOptions extends GithubSourceOptions {
   archivePath: string
   defaultBranch: string
   revision: string
+  title?: string
   markdownLimit: number
 }
 
 async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceResult> {
   const zip = await openZipFile(options.archivePath, '无法打开 GitHub ZIP')
   const scopePath = normalizeScopePath(options.scopePath ?? '/')
+  const includePaths = normalizeIncludePaths(options.includePaths)
   const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   const documents: CrawledDocument[] = []
   const failures: CrawlFailure[] = []
@@ -121,6 +134,7 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
       const relativePath = normalizeArchivePath(entry.fileName)
       if (!relativePath || !isMarkdownDocumentPath(relativePath)) continue
       if (!isRepoPathInScope(relativePath, scopePath)) continue
+      if (includePaths?.length && !isPathIncluded(`/${relativePath}`, includePaths)) continue
       if (isExcluded?.(toGithubLogicalPathUrl(relativePath))) continue
       if (documents.length + failures.length >= options.pageLimit) {
         limitReached = true
@@ -188,9 +202,10 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
         })
         continue
       }
+      const docTitle = extractMarkdownDocumentTitle(markdown, basename(relativePath))
       documents.push({
         url,
-        title: basename(relativePath),
+        title: docTitle,
         language: 'und',
         markdown: isMarkdownPath(relativePath)
           ? safeRewriteGithubMarkdown(markdown, {
@@ -212,7 +227,7 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
         {
           id: relativePath,
           url,
-          title: basename(relativePath),
+          title: docTitle,
           status: 'success'
         }
       )
@@ -232,8 +247,55 @@ async function readArchive(options: ArchiveReadOptions): Promise<GithubSourceRes
     progress,
     defaultBranch: options.defaultBranch,
     revision: options.revision,
+    ...(options.title ? { title: options.title } : {}),
     unchanged: false
   }
+}
+
+/** 优先从 frontmatter title 或首个 H1 提取文档标题，缺失时回退为文件名。 */
+export function extractMarkdownDocumentTitle(markdown: string, fallback: string): string {
+  try {
+    const matters: Array<'yaml' | 'toml'> = ['yaml', 'toml']
+    const tree = fromMarkdown(markdown, {
+      extensions: [frontmatter(matters)],
+      mdastExtensions: [frontmatterFromMarkdown(matters)]
+    })
+    for (const node of tree.children) {
+      const nodeType: string = node.type
+      if (nodeType !== 'yaml' && nodeType !== 'toml') continue
+      const rawValue = Reflect.get(node, 'value')
+      if (typeof rawValue !== 'string') continue
+      for (const line of rawValue.split(/\r?\n/u)) {
+        if (line.length > 4096) continue
+        const match = /^\s*title\s*[:=]\s*(.+)$/u.exec(line)
+        if (!match?.[1]) continue
+        const value = match[1]
+          .trim()
+          .replace(/^(['"])(.*)\1$/u, '$2')
+          .trim()
+        if (value) return value
+      }
+    }
+    const h1 = tree.children.find((node) => node.type === 'heading' && node.depth === 1)
+    if (h1) {
+      const text = extractNodeText(h1)
+        .replace(/[\u200B-\u200D\uFEFF]/gu, '')
+        .trim()
+      if (text) return text
+    }
+  } catch {
+    // 解析失败时安全回退为文件名。
+  }
+  return fallback
+}
+
+function extractNodeText(node: unknown): string {
+  if (!node || typeof node !== 'object') return ''
+  const value = Reflect.get(node, 'value')
+  if (typeof value === 'string') return value
+  const children = Reflect.get(node, 'children')
+  if (!Array.isArray(children)) return ''
+  return children.map(extractNodeText).join('')
 }
 
 function safeRewriteGithubMarkdown(
@@ -309,12 +371,17 @@ function toProgress(
   }
 }
 
-function unchangedResult(defaultBranch: string, revision: string): GithubSourceResult {
+function unchangedResult(
+  defaultBranch: string,
+  revision: string,
+  title?: string
+): GithubSourceResult {
   return {
     documents: [],
     progress: { queued: 0, processed: 0, succeeded: 0, failed: 0, limitReached: false },
     defaultBranch,
     revision,
+    ...(title ? { title } : {}),
     unchanged: true
   }
 }

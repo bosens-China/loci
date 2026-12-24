@@ -64,6 +64,115 @@ describe('页面候选链接', () => {
     expect(page.markdown).toContain('https://cdn.example.com/arch.png')
     expect(page.markdown).toContain('https://cdn.example.com/diagram.png')
   })
+
+  it('清理标题锚点、同页包裹链接、Copy 按钮、javascript 链接与 TOC 折叠块，并修复 VitePress 代码块语言', () => {
+    const html = `
+      <html lang="zh">
+        <head><title>CORS Middleware</title></head>
+        <body>
+          <main>
+            <button type="button">Copy markdown</button>
+            <details><summary>Table Of Contents</summary><ul><li><a href="#bm25">bm25 ranking</a></li></ul></details>
+            <h1>CORS Middleware <a class="header-anchor" href="#cors-middleware">&#8203;</a></h1>
+            <h2>GraphQL <a class="headerlink" href="#graphql" title="Permanent link">¶</a></h2>
+            <h2><a href="?id=handling-errors#handling-errors">Handling errors</a></h2>
+            <a href="javascript:void(0)">Menu</a>
+            <div class="language-ts vp-adaptive-theme">
+              <button title="Copy Code" class="copy"></button>
+              <span class="lang">ts</span>
+              <pre><code>export const ok = true</code></pre>
+            </div>
+            <p id="bm25">真实的 bm25 正文说明。</p>
+          </main>
+        </body>
+      </html>
+    `
+    const page = parsePage(html, 'https://example.com/docs/cors')
+    expect(page.markdown).not.toContain('Copy markdown')
+    expect(page.markdown).not.toContain('Table Of Contents')
+    expect(page.markdown).not.toContain('¶')
+    expect(page.markdown).not.toContain('\u200B')
+    expect(page.markdown).not.toContain('javascript:')
+    expect(page.markdown).not.toContain('?id=handling-errors')
+    expect(page.markdown).toContain('# CORS Middleware')
+    expect(page.markdown).toContain('## GraphQL')
+    expect(page.markdown).toContain('## Handling errors')
+    expect(page.markdown).toContain('```ts')
+    expect(page.markdown).not.toMatch(/^ts\s*$/mu)
+    expect(page.markdown).toContain('真实的 bm25 正文说明。')
+  })
+
+  it('pages 模式传入 includePaths 白名单时只抓取目标及其祖先路径，不触发全站失控爬取', async () => {
+    const fetched: string[] = []
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/sitemap.xml') || url.endsWith('/robots.txt')) {
+        return new Response('', { status: 404 })
+      }
+      fetched.push(url)
+      if (url.endsWith('/fts5.html')) {
+        return new Response(
+          '<main><h1>FTS5</h1><a href="/fts3.html">FTS3</a><a href="/unrelated.html">No</a><a href="/docs/other.html">Other</a></main>'
+        )
+      }
+      return new Response('<main><h1>FTS3</h1></main>')
+    })
+    const saved: string[] = []
+    const result = await crawlHttpSource({
+      firstUrl: 'https://sqlite.org/fts5.html',
+      hostname: 'sqlite.org',
+      scopePath: '/',
+      includePaths: ['/fts5.html', '/fts3.html'],
+      pageLimit: 100,
+      concurrency: 1,
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+      onDocument: (doc) => {
+        saved.push(doc.url)
+      }
+    })
+    expect(result.succeeded).toBe(2)
+    expect(fetched.sort()).toEqual(['https://sqlite.org/fts3.html', 'https://sqlite.org/fts5.html'])
+    expect(saved.sort()).toEqual(['https://sqlite.org/fts3.html', 'https://sqlite.org/fts5.html'])
+  })
+
+  it('pages + includePaths 以根路径为起始页时允许种子页扫描一次但不落库、不回绕', async () => {
+    const fetched: string[] = []
+    const saved: string[] = []
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/sitemap.xml') || url.endsWith('/robots.txt')) {
+        return new Response('', { status: 404 })
+      }
+      fetched.push(url)
+      if (url === 'https://sqlite.org/') {
+        return new Response(
+          '<main><a href="/fts5.html">FTS5</a><a href="/fts3.html">FTS3</a><a href="/unrelated.html">No</a></main>'
+        )
+      }
+      return new Response('<main><h1>Doc</h1><a href="/">Home</a></main>')
+    })
+    const result = await crawlHttpSource({
+      firstUrl: 'https://sqlite.org/',
+      hostname: 'sqlite.org',
+      scopePath: '/',
+      includePaths: ['/fts5.html', '/fts3.html'],
+      pageLimit: 100,
+      concurrency: 1,
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+      onDocument: (doc) => {
+        saved.push(doc.url)
+      }
+    })
+    expect(result.succeeded).toBe(2)
+    expect(fetched.sort()).toEqual([
+      'https://sqlite.org/',
+      'https://sqlite.org/fts3.html',
+      'https://sqlite.org/fts5.html'
+    ])
+    expect(saved.sort()).toEqual(['https://sqlite.org/fts3.html', 'https://sqlite.org/fts5.html'])
+  })
 })
 
 describe('静态 Pages 抓取', () => {

@@ -3,11 +3,14 @@ import { throwIfAborted } from './abort.js'
 import { OPENAPI_JSON_BODY_LIMIT_BYTES, readBoundedText } from './http-body.js'
 import {
   createOpenApiDocumentProjection,
+  type OpenApiProjectionOptions,
   type ProjectedOpenApiDocument
 } from './openapi-documents.js'
 import { objectValue, stringValue } from './openapi-values.js'
 import { isImmediateStaticHostname } from './page-parser.js'
 import { fetchWithRetry } from './retry.js'
+import { SsrfBlockedError } from './ssrf.js'
+export { fetchOpenApiTargetDocuments, resolveOpenApiTitle } from './openapi-targets.js'
 import type {
   CrawlFailure,
   CrawlNode,
@@ -22,6 +25,9 @@ export type OpenApiDocument = Record<string, unknown>
 export interface OpenApiEntry {
   url: string
   title: string
+  productTitle?: string
+  version?: string
+  description?: string
   document: OpenApiDocument
   groupName?: string
 }
@@ -82,19 +88,24 @@ export function toOpenApiLogicalUrl(baseUrl: string, relativePath: string): stri
 export function hasSurvivingOpenApiDocuments(
   entries: readonly OpenApiEntry[],
   baseUrl: string,
-  excludePathPattern?: string | null
+  excludePathPattern?: string | null,
+  options: Pick<OpenApiProjectionOptions, 'scopePath' | 'includePaths'> = {}
 ): boolean {
   if (!entries.length) return false
   const isExcluded = createPathExclusionMatcher(excludePathPattern)
-  if (!isExcluded) return true
-  const specEntries = entries.filter((entry) => !isExcluded(entry.url))
+  const hasFilter = Boolean(
+    isExcluded || options.includePaths?.length || (options.scopePath && options.scopePath !== '/')
+  )
+  if (!hasFilter) return true
+  const specEntries = isExcluded ? entries.filter((entry) => !isExcluded(entry.url)) : entries
   if (!specEntries.length) return false
-  for (const doc of createOpenApiDocumentProjection(specEntries).documents) {
-    if (!isExcluded(doc.url) && !isExcluded(toOpenApiLogicalUrl(baseUrl, doc.relativePath))) {
-      return true
-    }
-  }
-  return false
+  const projection = createOpenApiDocumentProjection(specEntries, {
+    baseUrl,
+    scopePath: options.scopePath,
+    includePaths: options.includePaths,
+    excludePathPattern
+  })
+  return projection.total > 0
 }
 
 /** GitHub/GitLab Pages 之后、普通网页之前发现同 hostname 的 OpenAPI JSON。 */
@@ -152,32 +163,34 @@ export async function discoverOpenApiEntries(
   return [...(configuredEntries.size ? configuredEntries : fallbackEntries).values()]
 }
 
-/** OpenAPI 规范是权威来源；按派生出的 Markdown 篇数实施页数上限，转换后不再递归发现网页。 */
+/** OpenAPI 规范是权威来源；按白名单、排除规则及递归 `$ref` 闭包筛选后转换，不再递归发现网页。 */
 export async function crawlOpenApiSource(
   options: HttpCrawlOptions,
   entries: readonly OpenApiEntry[]
 ): Promise<CrawlProgress> {
   const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
   const specEntries = isExcluded ? entries.filter((entry) => !isExcluded(entry.url)) : entries
-  if (!specEntries.length) throw new Error('没有可收录的 OpenAPI 文档')
-
-  const projection = createOpenApiDocumentProjection(specEntries)
-  let totalProjected: number
-  let projectedDocuments: Iterable<ProjectedOpenApiDocument>
-  if (isExcluded) {
-    const filtered = [...projection.documents].filter(
-      (doc) =>
-        !isExcluded(doc.url) && !isExcluded(toOpenApiLogicalUrl(options.firstUrl, doc.relativePath))
+  if (!specEntries.length) {
+    throw new Error(
+      '没有可收录的 OpenAPI 文档，请先运行 loci inspect <url> --items 查看可读路径和 Tag'
     )
-    totalProjected = filtered.length
-    projectedDocuments = filtered
-  } else {
-    totalProjected = projection.total
-    projectedDocuments = projection.documents
   }
 
+  const projection = createOpenApiDocumentProjection(specEntries, {
+    baseUrl: options.firstUrl,
+    scopePath: options.scopePath,
+    includePaths: options.includePaths,
+    excludePathPattern: options.excludePathPattern
+  })
+  const totalProjected = projection.total
+  const projectedDocuments: Iterable<ProjectedOpenApiDocument> = projection.documents
+
   const queued = Math.min(totalProjected, options.pageLimit)
-  if (!queued) throw new Error('没有可收录的 OpenAPI 文档')
+  if (!queued) {
+    throw new Error(
+      '没有匹配的 OpenAPI 文档，请先运行 loci inspect <url> --items 查看可读路径和 Tag'
+    )
+  }
 
   const crawledAt = new Date().toISOString()
   const documents: CrawledDocument[] = []
@@ -262,11 +275,16 @@ function addEntry(
   if (!isOpenApiDocument(candidate.value)) return
   const info = objectValue(candidate.value.info)
   const productTitle = stringValue(info?.title) || new URL(candidate.url).hostname
+  const version = stringValue(info?.version)
+  const description = stringValue(info?.description)
   const title =
     groupName && groupName !== productTitle ? `${productTitle} · ${groupName}` : productTitle
   entries.set(candidate.url, {
     url: candidate.url,
     title,
+    productTitle,
+    ...(version ? { version } : {}),
+    ...(description ? { description } : {}),
     document: candidate.value,
     ...(groupName ? { groupName } : {})
   })
@@ -350,8 +368,9 @@ async function fetchJson(
     })
     const value: unknown = JSON.parse(text)
     return { requestedUrl: url, url: withoutHash(response.url || url), value }
-  } catch {
+  } catch (error) {
     throwIfAborted(options.signal)
+    if (error instanceof SsrfBlockedError) throw error
     return undefined
   }
 }

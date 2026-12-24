@@ -18,6 +18,7 @@ export interface PageRenderHints {
 
 export interface ParsedPage {
   title: string
+  description?: string
   language: string
   markdown: string
   links: string[]
@@ -77,6 +78,7 @@ export interface HttpCrawlOptions {
   firstNodeId?: string
   hostname: string
   scopePath?: string
+  includePaths?: string[] | null
   excludePathPattern?: string | null
   pageLimit: number
   initialUrls?: readonly string[]

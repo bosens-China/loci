@@ -1,5 +1,11 @@
 import { setTimeout as wait } from 'node:timers/promises'
-import { createPathExclusionMatcher } from '@loci/shared'
+import {
+  createPathExclusionMatcher,
+  decodePathname,
+  isPathIncluded,
+  normalizeComparablePath,
+  normalizeIncludePaths
+} from '@loci/shared'
 import { abortableSleep, throwIfAborted } from './abort.js'
 export {
   createAdaptiveCrawlThrottle,
@@ -90,9 +96,35 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
   const savedUrls = new Map<string, Promise<void>>()
   const slashCandidates = new Map<string, SlashContentCandidate>()
   const isExcluded = createPathExclusionMatcher(options.excludePathPattern)
+  const includePaths = normalizeIncludePaths(options.includePaths)
+  const isIncludedUrl = (targetUrl: string): boolean => {
+    if (!includePaths?.length) return true
+    try {
+      return isPathIncluded(decodePathname(new URL(targetUrl).pathname), includePaths)
+    } catch {
+      return false
+    }
+  }
+  const canEnqueueWithIncludePaths = (targetUrl: string): boolean => {
+    if (!includePaths?.length) return true
+    if (isIncludedUrl(targetUrl)) return true
+    if (options.followPageLinks === false) return false
+    try {
+      const raw = normalizeComparablePath(new URL(targetUrl).pathname)
+      const targetPath = raw.replace(/\/index\.html?$/iu, '') || '/'
+      if (targetPath === '/') return false
+      return includePaths.some((rule) => normalizeComparablePath(rule).startsWith(`${targetPath}/`))
+    } catch {
+      return false
+    }
+  }
   let limitReached = false
-
-  const enqueue = (input: string, parentId?: string, id?: string): QueueItem | undefined => {
+  const enqueue = (
+    input: string,
+    parentId?: string,
+    id?: string,
+    allowSeedBypass = false
+  ): QueueItem | undefined => {
     let url: string
     try {
       url = normalizeUrl(input)
@@ -101,6 +133,9 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
         isExcluded?.(url) ||
         seen.has(url)
       ) {
+        return undefined
+      }
+      if (!allowSeedBypass && includePaths?.length && !canEnqueueWithIncludePaths(url)) {
         return undefined
       }
     } catch {
@@ -115,11 +150,15 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
     queue.push(item)
     return item
   }
-
   if (isExcluded?.(firstUrl)) throw new Error('起始页面被排除路径正则命中')
-  enqueue(firstUrl, undefined, firstNodeId)
+  const shouldSaveSeed = !includePaths?.length || isIncludedUrl(firstUrl)
+  if (shouldSaveSeed || options.followPageLinks !== false) {
+    enqueue(firstUrl, undefined, firstNodeId, !shouldSaveSeed && options.followPageLinks !== false)
+  }
   for (const url of options.sitemapUrls ?? []) enqueue(url, firstNodeId)
-  for (const url of options.initialUrls ?? []) enqueue(url)
+  for (const url of options.initialUrls ?? []) {
+    if (!includePaths?.length || isIncludedUrl(url)) enqueue(url)
+  }
 
   const progress: CrawlProgress = {
     queued: queue.length,
@@ -204,56 +243,59 @@ export async function runCrawlQueue(options: CrawlRunnerOptions): Promise<CrawlP
         throwIfAborted(options.signal)
         node.title = page.title
         const redirectedFrom = node.url !== item.url ? item.url : undefined
-        const existingExact = savedUrls.get(node.url)
+        const included = isIncludedUrl(node.url)
         let duplicate = false
-        if (existingExact) {
-          duplicate = true
-          await existingExact
-          if (redirectedFrom) {
-            await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: node.url })
-          }
-        } else {
-          const slashKey = trailingSlashGroup(node.url)
-          const candidate = slashKey ? slashCandidates.get(slashKey) : undefined
-          duplicate = candidate?.markdown === page.markdown
-          if (duplicate && candidate) {
-            await candidate.saved
-            if (node.url !== candidate.url) {
-              await options.onDuplicate?.({ url: node.url, duplicateOf: candidate.url })
-            }
-            if (redirectedFrom && redirectedFrom !== candidate.url) {
-              await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: candidate.url })
-            }
-          } else {
-            const saved = Promise.resolve().then(() =>
-              options.onDocument({
-                url: node.url,
-                title: page.title,
-                language: page.language,
-                markdown: page.markdown,
-                crawledAt: new Date().toISOString(),
-                fetchMode: options.fetchMode
-              })
-            )
-            savedUrls.set(node.url, saved)
-            if (slashKey && !candidate) {
-              // 写入完成前占位，避免并行处理斜杠变体时同时保存相同正文。
-              slashCandidates.set(slashKey, { url: node.url, markdown: page.markdown, saved })
-            }
-            try {
-              await saved
-            } catch (error) {
-              if (savedUrls.get(node.url) === saved) savedUrls.delete(node.url)
-              if (slashKey && slashCandidates.get(slashKey)?.saved === saved)
-                slashCandidates.delete(slashKey)
-              throw error
-            }
+        if (included) {
+          const existingExact = savedUrls.get(node.url)
+          if (existingExact) {
+            duplicate = true
+            await existingExact
             if (redirectedFrom) {
               await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: node.url })
             }
+          } else {
+            const slashKey = trailingSlashGroup(node.url)
+            const candidate = slashKey ? slashCandidates.get(slashKey) : undefined
+            duplicate = candidate?.markdown === page.markdown
+            if (duplicate && candidate) {
+              await candidate.saved
+              if (node.url !== candidate.url) {
+                await options.onDuplicate?.({ url: node.url, duplicateOf: candidate.url })
+              }
+              if (redirectedFrom && redirectedFrom !== candidate.url) {
+                await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: candidate.url })
+              }
+            } else {
+              const saved = Promise.resolve().then(() =>
+                options.onDocument({
+                  url: node.url,
+                  title: page.title,
+                  language: page.language,
+                  markdown: page.markdown,
+                  crawledAt: new Date().toISOString(),
+                  fetchMode: options.fetchMode
+                })
+              )
+              savedUrls.set(node.url, saved)
+              if (slashKey && !candidate) {
+                // 写入完成前占位，避免并行处理斜杠变体时同时保存相同正文。
+                slashCandidates.set(slashKey, { url: node.url, markdown: page.markdown, saved })
+              }
+              try {
+                await saved
+              } catch (error) {
+                if (savedUrls.get(node.url) === saved) savedUrls.delete(node.url)
+                if (slashKey && slashCandidates.get(slashKey)?.saved === saved)
+                  slashCandidates.delete(slashKey)
+                throw error
+              }
+              if (redirectedFrom) {
+                await options.onDuplicate?.({ url: redirectedFrom, duplicateOf: node.url })
+              }
+            }
           }
+          progress.succeeded += 1
         }
-        progress.succeeded += 1
         node.status = 'success'
         if (!duplicate && options.followPageLinks !== false) {
           for (const link of page.links) {

@@ -10,6 +10,8 @@ const githubConnectTimeoutMs = 30_000
 const githubIdleTimeoutMs = 60_000
 
 export interface GithubRepositoryMetadata {
+  name?: string
+  description?: string
   defaultBranch: string
   revision: string
 }
@@ -48,7 +50,17 @@ export async function readGithubRepositoryMetadata(
   if (!isRecord(branch) || !isRecord(branch.commit) || typeof branch.commit.sha !== 'string') {
     throw new Error('无法解析 GitHub 默认分支的当前提交')
   }
-  return { defaultBranch, revision: branch.commit.sha }
+  const name = typeof info.name === 'string' && info.name.trim() ? info.name.trim() : undefined
+  const description =
+    typeof info.description === 'string' && info.description.trim()
+      ? info.description.trim()
+      : undefined
+  return {
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+    defaultBranch,
+    revision: branch.commit.sha
+  }
 }
 
 /** 读取仓库指定提交的递归文件树并筛选 Markdown/MDX 路径；接口不可用时返回 null 以便安全降级。 */
@@ -126,11 +138,43 @@ async function requestGithubJson(
     }
   })
   if (!response.ok) {
+    if (response.status === 403 || response.status === 429) {
+      const rateLimitError = await formatGithubRateLimitError(response)
+      if (rateLimitError) throw new Error(rateLimitError)
+    }
     const suffix =
       response.status === 404 ? '仓库不存在、不是公开仓库，或无权访问' : `HTTP ${response.status}`
     throw new Error(`读取 GitHub 仓库信息失败：${suffix}`)
   }
   return response.json()
+}
+
+/** 识别 GitHub 匿名 API 速率限制并返回附带恢复时间与替代方案的可操作错误文案。 */
+async function formatGithubRateLimitError(response: Response): Promise<string | null> {
+  let isRateLimited =
+    response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0'
+  if (isRateLimited) {
+    await response.body?.cancel().catch(() => undefined)
+  } else {
+    const bodyText = await response.text().catch(() => '')
+    isRateLimited = bodyText.toLowerCase().includes('rate limit')
+  }
+  if (!isRateLimited) return null
+  const resetHeader = response.headers.get('x-ratelimit-reset')
+  const resetSeconds = resetHeader ? Number(resetHeader) : Number.NaN
+  const retryAfterHeader = response.headers.get('retry-after')
+  const retryAfterSeconds = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN
+  const resetDate =
+    Number.isFinite(resetSeconds) && resetSeconds > 0
+      ? new Date(resetSeconds * 1000)
+      : Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+        ? new Date(Date.now() + retryAfterSeconds * 1000)
+        : null
+  const resetHint =
+    resetDate && !Number.isNaN(resetDate.getTime())
+      ? `，预计恢复时间 ${resetDate.toISOString()}`
+      : ''
+  return `读取 GitHub 仓库信息失败：GitHub 匿名 API 请求已触发速率限制（HTTP ${response.status}）${resetHint}，可稍后重试或改用项目官方文档站 URL`
 }
 
 async function downloadToFile(

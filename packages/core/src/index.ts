@@ -9,6 +9,7 @@ export * from './llms.js'
 export * from './mode.js'
 export * from './openapi.js'
 export * from './openapi-documents.js'
+export * from './openapi-selection.js'
 export { renderOpenApiMarkdown } from './openapi-markdown.js'
 export * from './rendered.js'
 export * from './scope.js'
@@ -24,7 +25,10 @@ export {
   formatGithubSourceIdentity,
   isGithubRepositoryUrl,
   isPathExcluded,
+  isPathIncluded,
   normalizeExcludePathPattern,
-  parseGithubRepositoryUrl
+  normalizeIncludePaths,
+  parseGithubRepositoryUrl,
+  parseOpenApiUrlHint
 } from '@loci/shared'
 export type { GithubRepository } from '@loci/shared'

@@ -45,6 +45,7 @@ describe('crawlSource', () => {
         kind: 'web',
         firstUrl: 'https://docs.example.com/docs',
         hostname: 'docs.example.com',
+        scopePath: '/',
         pageLimit: 10,
         fetchMode,
         fetch: fetchImpl,
@@ -77,6 +78,7 @@ describe('crawlSource', () => {
     const result = await crawlSource({
       firstUrl: 'https://docs.example.com/docs',
       hostname: 'docs.example.com',
+      scopePath: '/',
       pageLimit: 10,
       fetchMode: 'auto',
       fetch: fetchImpl,
@@ -163,6 +165,7 @@ describe('crawlSource', () => {
     const result = await crawlSource({
       firstUrl: 'https://docs.example.com/docs',
       hostname: 'docs.example.com',
+      scopePath: '/',
       pageLimit: 10,
       fetchMode: 'http',
       fetch: fetchImpl,
@@ -226,6 +229,7 @@ describe('crawlSource', () => {
     await crawlSource({
       firstUrl: 'https://docs.example.com/start',
       hostname: 'docs.example.com',
+      scopePath: '/',
       pageLimit: 10,
       fetchMode: 'auto',
       fetch: fetchImpl,
@@ -310,6 +314,7 @@ describe('crawlSource', () => {
       crawlSource({
         firstUrl: 'https://docs.example.com/guide',
         hostname: 'docs.example.com',
+        scopePath: '/',
         pageLimit: 10,
         fetchMode: 'browser',
         fetch: fetchImpl,
@@ -333,6 +338,7 @@ describe('crawlSource', () => {
       crawlSource({
         firstUrl: 'https://docs.example.com/guide',
         hostname: 'docs.example.com',
+        scopePath: '/',
         pageLimit: 10,
         fetchMode: 'auto',
         fetch: fetchImpl,

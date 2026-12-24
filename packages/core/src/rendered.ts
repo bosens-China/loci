@@ -67,9 +67,10 @@ export async function fetchCrawledPageWithRetry(
 }
 
 export async function crawlRenderedSource(options: RenderedCrawlOptions): Promise<CrawlProgress> {
-  const sitemapDiscoveryLimit = options.excludePathPattern
-    ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
-    : options.pageLimit
+  const sitemapDiscoveryLimit =
+    options.excludePathPattern || options.includePaths?.length
+      ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
+      : options.pageLimit
   const discoveredSitemapUrls = await discoverSitemapUrls(
     options.firstUrl,
     options.hostname,

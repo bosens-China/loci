@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { fetchMarkdownPage } from '../llms.js'
+import {
+  discoverLlmsManifest,
+  extractLlmsManifestTitle,
+  fetchMarkdownPage,
+  parseLlmsTxt
+} from '../llms.js'
+import { SsrfBlockedError } from '../ssrf.js'
+
+describe('parseLlmsTxt & extractLlmsManifestTitle', () => {
+  it('默认过滤 llms-full/small/ctx.txt 整站聚合转储文件', () => {
+    const manifest = [
+      '# Hono - Web framework built on Web Standards',
+      '- [Quick Start](/docs/getting-started/basic)',
+      '- [Full Docs](/llms-full.txt)',
+      '- [Tiny Docs](/docs/llms-small.txt)',
+      '- [Context](/llms-ctx.txt)'
+    ].join('\n')
+    const entries = parseLlmsTxt(manifest, 'https://hono.dev/llms.txt', 'hono.dev', '/')
+    expect(entries.map((item) => item.url)).toEqual(['https://hono.dev/docs/getting-started/basic'])
+    expect(extractLlmsManifestTitle(manifest)).toBe('Hono')
+  })
+
+  it('嵌套 llms.txt 触发 SsrfBlockedError 时向上抛出而不吞掉', async () => {
+    await expect(
+      discoverLlmsManifest('https://public.example.com/', 'public.example.com', '/', 10, {
+        fetchImpl: async (input) => {
+          const url = String(input)
+          if (url === 'https://public.example.com/llms.txt') {
+            return new Response('- [Sub](/sub/llms.txt)', {
+              status: 200,
+              headers: { 'content-type': 'text/plain' }
+            })
+          }
+          throw new SsrfBlockedError('禁止访问内网地址')
+        }
+      })
+    ).rejects.toBeInstanceOf(SsrfBlockedError)
+  })
+})
 
 describe('fetchMarkdownPage', () => {
   it('使用 Markdown 首标题替换 llms.txt 的 Untitled 占位名', async () => {

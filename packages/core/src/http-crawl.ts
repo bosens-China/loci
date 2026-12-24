@@ -7,9 +7,10 @@ import type { CrawlProgress, HttpCrawlOptions } from './types.js'
 
 /** 使用 HTTP 抓取整站或指定子树，优先以 Sitemap 作为权威发现清单。 */
 export async function crawlHttpSource(options: HttpCrawlOptions): Promise<CrawlProgress> {
-  const sitemapDiscoveryLimit = options.excludePathPattern
-    ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
-    : options.pageLimit
+  const sitemapDiscoveryLimit =
+    options.excludePathPattern || options.includePaths?.length
+      ? DOCUMENT_SOURCE_LIMITS.pageLimit.max
+      : options.pageLimit
   const discoveredSitemapUrls = await discoverSitemapUrls(
     options.firstUrl,
     options.hostname,

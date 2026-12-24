@@ -43,6 +43,27 @@ const JS_REQUIRED_NOSCRIPT_PATTERN =
 const EDIT_LINK_TEXT_PATTERN =
   /^(?:edit\s+this\s+page|edit\s+on\s+github|edit\s+page\s+on\s+github|编辑此页|在\s*github\s*上编辑此页)$/iu
 
+const COPY_ACTION_TEXT_PATTERN =
+  /^(?:copy\s+(?:markdown|page|code|as\s+markdown)|复制\s*(?:markdown|页面|代码))$/iu
+
+const TOC_SUMMARY_TEXT_PATTERN =
+  /^(?:table\s+of\s+contents|contents|on\s+this\s+page|目录|本页目录)$/iu
+
+const HEADER_ANCHOR_SELECTORS =
+  'a.headerlink, a.header-anchor, a.anchor, a.anchorjs-link, a.hash-link'
+
+const TOC_CONTAINER_SELECTORS = [
+  '.toc',
+  '.table-of-contents',
+  '.md-nav--secondary',
+  '[aria-label="Table of contents"]',
+  '[aria-label="Table Of Contents"]',
+  '[aria-label="On this page"]'
+].join(', ')
+
+const ANCHOR_SYMBOL_ONLY_PATTERN = /^[\s¶#§\u200B-\u200D\uFEFF]*$/u
+const ZERO_WIDTH_PATTERN = /[\u200B-\u200D\uFEFF]/gu
+
 export function isImmediateStaticHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase().replace(/\.$/u, '')
   return ['.github.io', '.gitlab.io'].some((suffix) => normalized.endsWith(suffix))
@@ -51,7 +72,16 @@ export function isImmediateStaticHostname(hostname: string): boolean {
 /** 解析 HTML 正文、语言、图标、渲染线索和同页候选链接，供 HTTP 与浏览器渲染管线复用。 */
 export function parsePage(html: string, pageUrl: string): ParsedPage {
   const root = parse(html)
-  const title = root.querySelector('title')?.text.trim() || new URL(pageUrl).hostname
+  const hostname = new URL(pageUrl).hostname
+  const ogTitle =
+    root.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || ''
+  const htmlTitle = root.querySelector('title')?.text.trim() || ''
+  const mainHeading = root.querySelector('main h1, article h1, h1')?.text.trim() || ''
+  const title = htmlTitle || ogTitle || mainHeading || hostname
+  const description =
+    root.querySelector('meta[name="description"]')?.getAttribute('content')?.trim() ||
+    root.querySelector('meta[property="og:description"]')?.getAttribute('content')?.trim() ||
+    undefined
   const language = root.querySelector('html')?.getAttribute('lang')?.trim() || 'und'
   const iconHref = root
     .querySelectorAll('link')
@@ -88,11 +118,13 @@ export function parsePage(html: string, pageUrl: string): ParsedPage {
     root.querySelector('article') ??
     root.querySelector('body') ??
     root
-  stripDocChromeNoise(content)
+  stripDocChromeNoise(content, pageUrl)
+  const markdown = cleanConvertedMarkdown(htmlToMarkdown(content.innerHTML))
   return {
-    title,
+    title: title.replace(ZERO_WIDTH_PATTERN, '').trim() || hostname,
+    ...(description ? { description } : {}),
     language,
-    markdown: htmlToMarkdown(content.innerHTML).trim(),
+    markdown,
     links: uniqueCandidates.map((candidate) => candidate.url),
     linkCandidates: uniqueCandidates,
     iconUrl,
@@ -116,12 +148,35 @@ function collectRenderHints(root: HTMLElement): PageRenderHints {
   }
 }
 
-/** 轻量剔除明确无歧义的文档框架噪音与内联 data: 图片载荷，保护正文标题与代码块不被误删。 */
-function stripDocChromeNoise(content: HTMLElement): void {
+/** 轻量剔除明确无歧义的文档框架噪音、标题锚点、TOC 折叠块与内联 data: 图片载荷，并规范代码块语言。 */
+function stripDocChromeNoise(content: HTMLElement, pageUrl: string): void {
   for (const node of content.querySelectorAll(DOC_CHROME_SELECTORS)) {
     if (node === content) continue
     if (node.querySelector('pre, code, h1, h2, main, article')) continue
     node.remove()
+  }
+  for (const node of content.querySelectorAll(TOC_CONTAINER_SELECTORS)) {
+    if (node === content) continue
+    if (node.querySelector('pre, code, h1, main, article')) continue
+    node.remove()
+  }
+  for (const details of content.querySelectorAll('details')) {
+    if (details.querySelector('pre, code, h1, main, article')) continue
+    const summaryText = details.querySelector('summary')?.text.replace(/\s+/gu, ' ').trim() ?? ''
+    if (TOC_SUMMARY_TEXT_PATTERN.test(summaryText)) details.remove()
+  }
+  normalizeCodeBlocks(content)
+  stripHeadingAnchors(content, pageUrl)
+  for (const button of content.querySelectorAll('button')) {
+    const text = button.text.replace(/\s+/gu, ' ').trim()
+    const title = button.getAttribute('title')?.trim() ?? ''
+    if (
+      button.classList.contains('copy') ||
+      COPY_ACTION_TEXT_PATTERN.test(text) ||
+      COPY_ACTION_TEXT_PATTERN.test(title)
+    ) {
+      button.remove()
+    }
   }
   for (const image of content.querySelectorAll('img')) {
     const srcset = image.getAttribute('srcset')?.trim() ?? ''
@@ -141,9 +196,80 @@ function stripDocChromeNoise(content: HTMLElement): void {
   }
   for (const link of content.querySelectorAll('a')) {
     if (link.querySelector('pre, code, h1, h2, h3, img')) continue
+    const href = link.getAttribute('href')?.trim() ?? ''
+    if (/^javascript:/iu.test(href)) {
+      link.remove()
+      continue
+    }
     const text = link.text.replace(/\s+/gu, ' ').trim()
-    if (EDIT_LINK_TEXT_PATTERN.test(text)) link.remove()
+    if (EDIT_LINK_TEXT_PATTERN.test(text) || COPY_ACTION_TEXT_PATTERN.test(text)) {
+      link.remove()
+    }
   }
+}
+
+/** 清理 VitePress/Shiki 代码块外飘的语言标签与复制按钮，并将语言写入 pre 属性供 Markdown 转换识别。 */
+function normalizeCodeBlocks(content: HTMLElement): void {
+  for (const wrapper of content.querySelectorAll('div')) {
+    const wrapperClass = wrapper.getAttribute('class') ?? ''
+    const classMatch = /\blanguage-([a-z0-9_+-]+)\b/iu.exec(wrapperClass)
+    if (!classMatch) continue
+    // node-html-parser 将 <pre> 视为原始文本容器，需直接操作 <pre> 节点属性。
+    const pre = wrapper.querySelector('pre')
+    if (!pre) continue
+    const langSpan = wrapper.querySelector('span.lang')
+    const lang = langSpan?.text.trim() || classMatch[1]?.trim() || ''
+    langSpan?.remove()
+    wrapper.querySelectorAll('button.copy').forEach((button) => button.remove())
+    if (lang) {
+      if (!pre.getAttribute('data-lang')) pre.setAttribute('data-lang', lang)
+      if (!/\blanguage-/iu.test(pre.getAttribute('class') ?? '')) {
+        const prev = pre.getAttribute('class')?.trim()
+        pre.setAttribute('class', prev ? `${prev} language-${lang}` : `language-${lang}`)
+      }
+    }
+  }
+}
+
+/** 清理标题内的锚点链接（¶/#/零宽字符），并将包裹标题文字的同页锚点解包为纯文本。 */
+function stripHeadingAnchors(content: HTMLElement, pageUrl: string): void {
+  for (const anchor of content.querySelectorAll(HEADER_ANCHOR_SELECTORS)) {
+    anchor.remove()
+  }
+  for (const heading of content.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    for (const link of heading.querySelectorAll('a')) {
+      const text = link.text
+      const href = link.getAttribute('href')?.trim() ?? ''
+      if (ANCHOR_SYMBOL_ONLY_PATTERN.test(text)) {
+        link.remove()
+        continue
+      }
+      if (isSamePageAnchorHref(href, pageUrl)) {
+        link.replaceWith(link.innerHTML)
+      }
+    }
+  }
+}
+
+function isSamePageAnchorHref(href: string, pageUrl: string): boolean {
+  if (!href) return false
+  if (href.startsWith('#') || href.startsWith('?')) return true
+  try {
+    const target = new URL(href, pageUrl)
+    const base = new URL(pageUrl)
+    return (
+      target.origin === base.origin && target.pathname === base.pathname && Boolean(target.hash)
+    )
+  } catch {
+    return false
+  }
+}
+
+function cleanConvertedMarkdown(markdown: string): string {
+  return markdown
+    .replace(ZERO_WIDTH_PATTERN, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim()
 }
 
 function resolveLink(href: string, baseUrl: string): string | undefined {

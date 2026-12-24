@@ -2,6 +2,7 @@ import { parse } from 'node-html-parser'
 import { throwIfAborted } from './abort.js'
 import { DEFAULT_TEXT_BODY_LIMIT_BYTES, readBoundedText } from './http-body.js'
 import { fetchWithRetry } from './retry.js'
+import { SsrfBlockedError } from './ssrf.js'
 import { isUrlInScope } from './scope.js'
 import type { FetchOptions } from './types.js'
 import { isSameHostname, normalizeUrl } from './url.js'
@@ -12,6 +13,7 @@ interface SitemapDocument {
 }
 
 const maximumSitemapDepth = 3
+const MAX_ROBOTS_SITEMAPS = 32
 
 /** 解析单个 URL 集；Sitemap 索引由发现流程继续展开。 */
 export function parseSitemap(
@@ -59,8 +61,9 @@ export async function discoverSitemapUrls(
         maxBytes: DEFAULT_TEXT_BODY_LIMIT_BYTES,
         signal: options.signal
       })
-    } catch {
+    } catch (error) {
       throwIfAborted(options.signal)
+      if (error instanceof SsrfBlockedError) throw error
       return
     }
     const document = parseSitemapDocument(xml, resolvedUrl)
@@ -81,7 +84,66 @@ export async function discoverSitemapUrls(
   }
 
   await visit(new URL('/sitemap.xml', firstUrl).toString(), 0)
+  if (urls.length === 0) {
+    const fallbackSitemaps: string[] = []
+    if (scopePath && scopePath !== '/') {
+      const normalizedScope = scopePath.replace(/\/+$/u, '')
+      fallbackSitemaps.push(new URL(`${normalizedScope}/sitemap.xml`, firstUrl).toString())
+    }
+    fallbackSitemaps.push(...(await discoverRobotsSitemaps(firstUrl, hostname, options)))
+    for (const candidate of fallbackSitemaps) {
+      if (urls.length >= limit) break
+      await visit(candidate, 0)
+    }
+  }
   return urls
+}
+
+/** 解析 robots.txt 中的 Sitemap: 指令，仅保留同主机地址。 */
+export async function discoverRobotsSitemaps(
+  firstUrl: string,
+  hostname: string,
+  options: Pick<FetchOptions, 'fetchImpl' | 'maxRetries' | 'sleep' | 'signal' | 'lookup'> = {}
+): Promise<string[]> {
+  const robotsUrl = new URL('/robots.txt', firstUrl).toString()
+  let text: string
+  try {
+    const response = await fetchWithRetry(robotsUrl, {
+      ...options,
+      maxRetries: 0,
+      originHostname: hostname
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return []
+    }
+    text = await readBoundedText(response, {
+      kind: 'markdown',
+      maxBytes: DEFAULT_TEXT_BODY_LIMIT_BYTES,
+      signal: options.signal
+    })
+  } catch (error) {
+    throwIfAborted(options.signal)
+    if (error instanceof SsrfBlockedError) throw error
+    return []
+  }
+  const sitemaps: string[] = []
+  const seen = new Set<string>()
+  for (const line of text.split(/\r?\n/u)) {
+    if (sitemaps.length >= MAX_ROBOTS_SITEMAPS) break
+    const match = /^\s*sitemap\s*:\s*(\S+)/iu.exec(line)
+    if (!match?.[1]) continue
+    try {
+      const url = normalizeUrl(new URL(match[1], robotsUrl).toString())
+      if (isSameHostname(url, hostname) && !seen.has(url)) {
+        seen.add(url)
+        sitemaps.push(url)
+      }
+    } catch {
+      // 单个无效 Sitemap 指令不影响其余候选。
+    }
+  }
+  return sitemaps
 }
 
 function parseSitemapDocument(xml: string, baseUrl: string): SitemapDocument | undefined {
