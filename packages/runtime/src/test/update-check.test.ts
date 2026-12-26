@@ -18,8 +18,7 @@ import {
   readCachedUpdateStatus,
   readUpdateCache,
   shouldCheckForUpdate,
-  triggerBackgroundUpdateCheck,
-  writeUpdateCache
+  triggerBackgroundUpdateCheck
 } from '../update-check.js'
 
 const tempDirs: string[] = []
