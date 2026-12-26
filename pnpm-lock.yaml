@@ -85,8 +85,8 @@ importers:
         version: 4.4.3
     devDependencies:
       '@agentweave/core':
-        specifier: ^0.5.0
-        version: 0.5.0
+        specifier: ^1.0.0
+        version: 1.0.0
       '@loci/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -243,8 +243,8 @@ importers:
   packages/runtime:
     dependencies:
       '@agentweave/install':
-        specifier: ^0.5.1
-        version: 0.5.1
+        specifier: ^1.0.0
+        version: 1.0.0
       '@loci/core':
         specifier: workspace:*
         version: link:../core
@@ -295,13 +295,13 @@ importers:
 
 packages:
 
-  '@agentweave/core@0.5.0':
-    resolution: {integrity: sha512-biH+fB57DRtTOFO+bQIH9Qn5v1FaF/UTZGZgH2ClacnQ/qkEsYsk09JmaMmnKZFTYq4nqrkWg78PpE/eI8Cbdg==}
+  '@agentweave/core@1.0.0':
+    resolution: {integrity: sha512-g16Eci6YzZmEni1kzTZqu4Ts9gvbMrrTto8e1eTL/T0+ogb/s3wCz1JE9fYudq/8z9mS9EPsF2TZ4jIH49vSag==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
-  '@agentweave/install@0.5.1':
-    resolution: {integrity: sha512-QzamGNitFYopFBlKfPTaXSHio6xWtxAhTROD4PQoTVsXHysfkCyuUdY45aU9GvwUZ2PBNdrnGWeprSuy1yGMfg==}
+  '@agentweave/install@1.0.0':
+    resolution: {integrity: sha512-HFoqWX6ZPSZPtJ4c+HpE+V638rlShR3yn82sMlamgf1EP1dl7ivASyAcQnz68VT0BA+YygU/w2A/ykZx3PYEJw==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
@@ -4358,13 +4358,13 @@ packages:
 
 snapshots:
 
-  '@agentweave/core@0.5.0':
+  '@agentweave/core@1.0.0':
     dependencies:
       jiti: 2.7.0
       semver: 7.8.6
       yaml: 2.9.1
 
-  '@agentweave/install@0.5.1': {}
+  '@agentweave/install@1.0.0': {}
 
   '@ant-design/colors@8.0.1':
     dependencies:
