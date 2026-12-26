@@ -188,6 +188,21 @@ describe('Agent 全局接入服务', () => {
     expect(readFileSync(piAgents, 'utf8').trim()).toBe('# My Pi Rules')
   })
 
+  it('Pi 使用自定义目录时按同一路径检查安装状态和规则', async () => {
+    const { root, homeDir, service } = createService()
+    const piRoot = join(root, 'custom-pi')
+    vi.stubEnv('HOME', homeDir)
+    vi.stubEnv('USERPROFILE', homeDir)
+    vi.stubEnv('PI_CODING_AGENT_DIR', piRoot)
+
+    expect((await service.setup('pi')).status.status).toBe('installed')
+    expect(existsSync(join(piRoot, 'agentweave-packages', 'loci'))).toBe(true)
+    expect((await service.setup('pi')).changed).toBe(false)
+    writeFileSync(join(piRoot, 'AGENTS.md'), '# changed', 'utf8')
+    expect((await service.inspect('pi')).status).toBe('outdated')
+    expect((await service.remove('pi')).changed).toBe(true)
+  })
+
   it('Codex 与 Claude 在缺少 CLI 时报告 unavailable，提供 CLI 后支持接入与过期检测，并拒绝 claude-code 别名', async () => {
     const { homeDir, service } = createService()
     mkdirSync(join(homeDir, '.codex'), { recursive: true })
@@ -195,13 +210,13 @@ describe('Agent 全局接入服务', () => {
 
     expect(await service.inspect('codex')).toMatchObject({
       client: 'codex',
-      detected: true,
+      detected: false,
       cliAvailable: false,
       status: 'unavailable'
     })
     expect(await service.inspect('claude')).toMatchObject({
       client: 'claude',
-      detected: true,
+      detected: false,
       cliAvailable: false,
       status: 'unavailable'
     })

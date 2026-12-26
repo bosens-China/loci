@@ -48,9 +48,10 @@ export async function isInstalledPluginOutdated(
     return !snapshotMatchesDir(builtTree, destDir)
   }
   if (client === 'pi') {
-    const destDir = join(home, '.pi/agent/agentweave-packages', pluginName)
+    const piRoot = await resolveBuiltinTargetRoot('pi', home)
+    const destDir = join(piRoot, 'agentweave-packages', pluginName)
     if (!snapshotMatchesDir(builtTree, destDir, new Set([PI_OWNERSHIP_FILE]))) return true
-    if (!hasPiPackageEntry(join(home, '.pi/agent/settings.json'), destDir)) return true
+    if (!hasPiPackageEntry(join(piRoot, 'settings.json'), destDir)) return true
     return !(await instructionStepMatches(client, home, summary.install?.steps))
   }
   const targetRoot = await resolveBuiltinTargetRoot(client, home)
@@ -148,6 +149,10 @@ async function instructionStepMatches(
   const step = steps?.find((item) => item.type === 'upsert-instruction-block')
   if (!step || step.type !== 'upsert-instruction-block') return true
   const resolvePath = async (raw: string): Promise<string> => {
+    const piPrefix = '{{piRoot}}/'
+    if (client === 'pi' && raw.startsWith(piPrefix)) {
+      return join(await resolveBuiltinTargetRoot('pi', home), raw.slice(piPrefix.length))
+    }
     if (client === 'codex' && raw.startsWith('~/.codex/')) {
       return join(await resolveBuiltinTargetRoot('codex', home), raw.slice(9))
     }
