@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.4.0](https://github.com/bosens-China/loci/compare/cli-v3.3.0...cli-v3.4.0) (2026-12-26)
+
+
+### Features
+
+* **cli:** 重设计 Agent 优先的 inspect 与白名单抓取命令并隐藏 Windows 子进程窗口 ([68a8fde](https://github.com/bosens-China/loci/commit/68a8fde715eee739aa8ec30209fa0a65afbe98b1))
+
+
+### Bug Fixes
+
+* 适配 AgentWeave 1.x 的 Pi 路径与客户端检测 ([5311096](https://github.com/bosens-China/loci/commit/531109605795273dba3176f1bc1b04c225e1c661))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * devDependencies
+    * @loci/core bumped to 3.2.0
+    * @loci/runtime bumped to 3.4.0
+    * @loci/shared bumped to 3.3.0
+
 ## [3.3.0](https://github.com/bosens-China/loci/compare/cli-v3.2.1...cli-v3.3.0) (2026-12-17)
 
 
