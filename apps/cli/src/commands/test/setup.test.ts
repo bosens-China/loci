@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLocalRuntime } from '@loci/runtime'
 import type { AgentIntegrationActionResult, AgentIntegrationStatus } from '@loci/shared'
@@ -23,6 +23,14 @@ function stubIsolatedAgentHome(agentHome: string): void {
       }
     })
   )
+}
+
+// AgentWeave 1.x 按可执行文件探测客户端，残留配置目录不代表已安装。
+function addClientExecutable(home: string, client: 'cursor' | 'pi'): void {
+  const bin = join(home, '.local', 'bin')
+  mkdirSync(bin, { recursive: true })
+  const name = process.platform === 'win32' ? client + '.cmd' : client
+  writeFileSync(join(bin, name), '', { mode: 0o755 })
 }
 
 describe('CLI setup 命令', () => {
@@ -93,8 +101,8 @@ describe('CLI setup 命令', () => {
     expect(empty).toEqual({ targets: [], results: [], failures: [] })
     expect(process.exitCode).toBeUndefined()
 
-    mkdirSync(join(agentHome, '.cursor'), { recursive: true })
-    mkdirSync(join(agentHome, '.pi/agent'), { recursive: true })
+    addClientExecutable(agentHome, 'cursor')
+    addClientExecutable(agentHome, 'pi')
     mkdirSync(join(agentHome, '.codex'), { recursive: true })
 
     const result = await cli.json<{
@@ -172,7 +180,7 @@ describe('CLI setup 命令', () => {
   it('无参数交互多选默认勾选已检测可用客户端，移除时仅列出可移除项', async () => {
     const agentHome = join(cli.root(), 'interactive-home')
     stubIsolatedAgentHome(agentHome)
-    mkdirSync(join(agentHome, '.cursor'), { recursive: true })
+    addClientExecutable(agentHome, 'cursor')
 
     const selectSpy = vi.spyOn(ui, 'selectMany').mockResolvedValueOnce(['cursor'])
     const setupText = await cli.text('setup')
